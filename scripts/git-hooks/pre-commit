@@ -1,0 +1,16 @@
+#!/bin/sh
+# Pre-commit secret scan. Blocks the commit if gitleaks finds a secret in the
+# staged changes, or if gitleaks is not installed (fails closed).
+# Enable with: git config core.hooksPath scripts/git-hooks
+
+# GUI git clients often run hooks with a short PATH; add common install paths.
+PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+export PATH
+
+if ! command -v gitleaks >/dev/null 2>&1; then
+  echo "pre-commit: gitleaks is not installed or not on PATH; commit blocked." >&2
+  echo "pre-commit: install gitleaks (https://github.com/gitleaks/gitleaks) and retry." >&2
+  exit 1
+fi
+
+exec gitleaks git --pre-commit --staged --redact --no-banner --verbose

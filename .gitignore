@@ -1,0 +1,41 @@
+# Private local context and settings
+CLAUDE.local.md
+.claude/settings.local.json
+*.local.json
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+/config.json
+*token*.json
+*.pem
+*.key
+
+# Local Homebridge test instance state
+test/hbConfig/persist/
+test/hbConfig/accessories/
+
+# Dependencies and build output
+node_modules/
+dist/
+build/
+coverage/
+*.tgz
+.venv/
+.venv*/
+.venv-runtime-home/
+.scratch-storage/
+.cache/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Editor and operating-system debris
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.log

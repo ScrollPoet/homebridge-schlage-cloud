@@ -1,0 +1,28 @@
+homebridge-schlage-cloud
+Copyright 2026 The homebridge-schlage-cloud contributors
+
+This product is licensed under the Apache License, Version 2.0. See LICENSE.
+
+This is an unofficial project. It is not affiliated with, endorsed by, or
+supported by Schlage, Allegion, Home Assistant, or the maintainer of pyschlage.
+
+Third-party software and references
+-----------------------------------
+
+pyschlage
+  https://github.com/dknowles2/pyschlage
+  By David Knowles (dknowles2). Licensed under the Apache License, Version 2.0.
+  This product depends on pyschlage at runtime. pyschlage is not bundled in
+  this repository; it is installed from PyPI into the Homebridge storage
+  directory.
+
+Home Assistant Schlage integration
+  https://github.com/home-assistant/core/tree/dev/homeassistant/components/schlage
+  Licensed under the Apache License, Version 2.0.
+  Used as a design reference only. No code from it is included.
+
+Trademarks
+----------
+
+Schlage and related product names are trademarks of their respective owners.
+They are used here only to describe compatibility.
