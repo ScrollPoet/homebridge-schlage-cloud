@@ -1,0 +1,7 @@
+# Development and CI tools for the Python helper (never shipped).
+# Regenerate python/requirements-dev.txt with scripts/lock-python.sh; never edit it by hand.
+# uv is pinned here so CI regenerates the locks with the same uv version as a maintainer.
+# The resolver ignores anything uploaded to PyPI after this time:
+# exclude-newer: 2026-12-13T00:00:00Z
+pytest==9.2.0
+uv==0.13.15

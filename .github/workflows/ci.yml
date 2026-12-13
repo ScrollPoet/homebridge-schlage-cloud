@@ -1,5 +1,6 @@
-# Test-only CI. No secrets, no real Schlage account, no network access from
-# the tests themselves (python/tests/conftest.py blocks it).
+# Test-only CI. No secrets, no real Schlage account, no login, and no network
+# access from the tests themselves (python/tests and python/tests_real block it).
+# Jobs that install packages download hash-pinned wheels from PyPI only.
 name: ci
 
 on:
@@ -23,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12", "3.13", "3.14"]
+        python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -35,10 +36,12 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: Install pinned test dependencies
+      - name: Install hash-locked test dependencies
+        env:
+          PIP_CONFIG_FILE: /dev/null
         run: >-
           python -m pip --isolated --no-input --disable-pip-version-check install
-          --no-cache-dir --no-deps --only-binary=:all:
+          --no-cache-dir --no-deps --require-hashes --only-binary=:all:
           --index-url https://pypi.org/simple -r python/requirements-dev.txt
 
       - name: Confirm cloud libraries are absent
@@ -49,3 +52,57 @@ jobs:
 
       - name: Run helper tests
         run: python -B -m pytest -q -p no:cacheprovider python/tests
+
+  lock-check:
+    name: Locks regenerate without a diff
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Install the pinned uv (from the hash-locked dev requirements)
+        env:
+          PIP_CONFIG_FILE: /dev/null
+        run: >-
+          python -m pip --isolated --no-input --disable-pip-version-check install
+          --no-cache-dir --no-deps --require-hashes --only-binary=:all:
+          --index-url https://pypi.org/simple -r python/requirements-dev.txt
+
+      - name: Regenerate both locks
+        run: scripts/lock-python.sh
+
+      - name: Fail on any difference
+        run: git diff --exit-code -- python/requirements.lock python/requirements-dev.txt
+
+  runtime-install:
+    name: Runtime install + hello (ubuntu, Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.14", "3.15"]
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        id: python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Binary-only install, hello, and real-class tests
+        run: >-
+          scripts/check-runtime-install.sh "${{ steps.python.outputs.python-path }}"
+          "$RUNNER_TEMP/runtime-check" --real-tests

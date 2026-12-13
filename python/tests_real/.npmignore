@@ -1,0 +1,2 @@
+# Test-only code never ships in the npm package.
+*

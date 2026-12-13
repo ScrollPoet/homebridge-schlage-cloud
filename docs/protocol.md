@@ -8,7 +8,17 @@ The Node plugin and the Python helper talk over the helper's standard streams.
 | protocol stream (fd 1) | helper → Node | One JSON response per line, and nothing else |
 | stderr | helper → Node | Log lines, already redacted |
 
-**Status:** M1 implements the whole helper (`python/schlage_helper/`): parsing, encoding, snapshot mapping, device-type policy, error classification, redaction, the stdin loop, the read and command workers, and `fetchSeq`. Until M2b the only production backend is "unavailable": every cloud method answers `backend_unavailable`. Tests drive the runtime with a synthetic backend.
+**Status:** M1 implements the whole helper (`python/schlage_helper/`): parsing, encoding, snapshot mapping, device-type policy, error classification, redaction, the stdin loop, the read and command workers, and `fetchSeq`.
+
+**Backends.** When pyschlage is installed and imports cleanly, `hello` reports `"backend": "available"` and the helper uses a thin adapter over pyschlage's synchronous API:
+- `login` runs `Auth(username, password)`, then `authenticate()`, then creates a new `Schlage` client.
+- `list_locks` makes one `Schlage.locks()` call, without access codes.
+
+Otherwise `hello` reports `"unavailable"` and every cloud method answers `backend_unavailable`.
+
+**Commands are disabled in the backend until milestone M5a.** The device-type allowlist is also empty, so every `set_locked` is refused before any write.
+
+Tests drive the runtime with a synthetic backend. Separate tests check error classification against the real exception classes, with the network blocked.
 
 ## Framing
 

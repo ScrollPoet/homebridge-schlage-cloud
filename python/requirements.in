@@ -1,0 +1,5 @@
+# Runtime dependencies of the Python helper.
+# Regenerate python/requirements.lock with scripts/lock-python.sh; never edit the lock by hand.
+# The resolver ignores anything uploaded to PyPI after this time:
+# exclude-newer: 2026-12-13T00:00:00Z
+pyschlage==2026.11.2
