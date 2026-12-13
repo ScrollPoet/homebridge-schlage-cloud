@@ -1,0 +1,51 @@
+# Test-only CI. No secrets, no real Schlage account, no network access from
+# the tests themselves (python/tests/conftest.py blocks it).
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python-tests:
+    name: Python ${{ matrix.python-version }} helper tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install pinned test dependencies
+        run: >-
+          python -m pip --isolated --no-input --disable-pip-version-check install
+          --no-cache-dir --no-deps --only-binary=:all:
+          --index-url https://pypi.org/simple -r python/requirements-dev.txt
+
+      - name: Confirm cloud libraries are absent
+        run: |
+          for m in pyschlage requests boto3; do
+            if python -c "import $m" 2>/dev/null; then echo "$m must not be installed"; exit 1; fi
+          done
+
+      - name: Run helper tests
+        run: python -B -m pytest -q -p no:cacheprovider python/tests

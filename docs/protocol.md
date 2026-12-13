@@ -1,0 +1,226 @@
+# Helper protocol, version 1
+
+The Node plugin and the Python helper talk over the helper's standard streams.
+
+| Stream | Direction | Content |
+| --- | --- | --- |
+| stdin | Node → helper | One JSON request per line |
+| protocol stream (fd 1) | helper → Node | One JSON response per line, and nothing else |
+| stderr | helper → Node | Log lines, already redacted |
+
+**Status:** M1 implements the whole helper (`python/schlage_helper/`): parsing, encoding, snapshot mapping, device-type policy, error classification, redaction, the stdin loop, the read and command workers, and `fetchSeq`. Until M2b the only production backend is "unavailable": every cloud method answers `backend_unavailable`. Tests drive the runtime with a synthetic backend.
+
+## Framing
+
+- UTF-8 JSON, one object per line, terminated by `\n`.
+- The helper writes ASCII only (`ensure_ascii`), so no character inside a value can be mistaken for a line break.
+- Requests are limited to 64 KiB per line.
+- `NaN` and `Infinity` are never written.
+
+## Requests
+
+```json
+{"id": 12, "method": "list_locks", "params": {}}
+```
+
+- **`id`:** an integer from 0 to 2^53−1, or a printable string of 1–64 characters. Each response echoes it.
+- **`method`:** one of the five methods below.
+- **`params`:** an object holding exactly the listed parameters, all required. It may be omitted when the method takes none. Unknown or mistyped parameters are rejected, so a typo can't turn into a different command.
+- No other top-level fields are allowed.
+
+| Method | Params | Worker | Result |
+| --- | --- | --- | --- |
+| `hello` | none | main | `{protocol, helperVersion, python, backend, pyschlage, loginCount}` |
+| `login` | `username` (non-empty string), `password` (non-empty string) | read | `{}` on success |
+| `list_locks` | none | read | `{locks: [snapshot…], skipped: n, fetchSeq}` |
+| `set_locked` | `deviceId` (string), `locked` (bool), `allowUnlock` (bool) | command | `{outcome, reason?, snapshot?, preLastTalkedTime?, preSnapshot?, fetchSeq}` |
+| `shutdown` | none | main | `{}`, then the helper exits |
+
+- **`hello`:** `backend` is `"available"` or `"unavailable"` (pyschlage not importable). `pyschlage` is the installed version or `null`. `loginCount` counts the password logins this helper process has made.
+- **`login`:** its params are never logged or echoed by either side, not even their names. A `Request` object's `repr` shows only `id` and `method`.
+- **`set_locked`:** `outcome` is one of:
+  - `"refused"`, with `reason` from the refusal table below. No write was sent.
+  - `"already"`: the fresh read already shows the target state, so no write was sent. The result carries that `snapshot`.
+  - `"accepted"`: the write returned. The result carries the pre-command `lastTalkedTime` and the snapshot taken just before the write.
+
+  `fetchSeq` is the sequence number of the command worker's own fresh read. The reply from the write itself is discarded and never treated as confirmation. Node confirms only from later fresh reads (plan §7), whose `fetchSeq` is higher.
+
+  An **error** response to `set_locked` also carries a top-level `writeAttempted` boolean. `false` means the failure came before the write (nothing was sent to the lock). `true` means the write itself raised, so the outcome is **unknown**: it may have reached the lock.
+- There are no access-code methods in v1.
+
+## Responses
+
+```json
+{"id": 12, "ok": true, "result": {...}}
+{"id": 12, "ok": false, "error": {"kind": "timeout", "subkind": "read", "httpStatus": null, "excType": "requests.exceptions.ReadTimeout", "message": "The Schlage cloud did not answer in time."}}
+```
+
+If a request line can't be parsed far enough to read a valid `id`, the error response has `"id": null`.
+
+Every request line gets exactly one response line until `shutdown`. The `shutdown` response is always the last protocol line. A worker request still running at that point gets no response: its reply is dropped and logged on stderr as `response_dropped_after_shutdown`. For `set_locked`, Node treats that as an unknown outcome. Responses from the two workers can arrive in any order relative to each other, so Node matches them by `id`.
+
+## Runtime
+
+**Threads.**
+- **Main thread:** reads stdin, answers `hello` and `shutdown` itself, and hands other requests to a worker. It never waits on a worker, so a hung cloud call can't delay `hello` or `shutdown`.
+- **Read worker:** `login`, `list_locks`.
+- **Command worker:** `set_locked`. It does its own fresh cloud read before deciding, so a slow poll on the read worker doesn't delay a command.
+
+**One request per worker.** Node must not send a worker new work until that worker's previous response has arrived. If it does, the helper answers at once with `protocol`/`worker_busy` and does not queue the request. A worker is free again before its response line is written.
+
+**`fetchSeq`.** One counter shared by both workers. It increases by one each time a cloud read returns, so every read gets a distinct number, in the order the reads returned. All snapshots from one read carry the same `fetchSeq` and `fetchedAt`. Node applies a snapshot only if its `fetchSeq` is higher than the last one it applied for that lock.
+
+**No lock state between requests.** Lock objects from a read are turned into snapshots and dropped. The command worker writes through the object from its own fresh read, then drops it, along with anything the write reported back.
+
+**stdout protection.** At startup, before reading any input, the helper duplicates the original stdout into a private protocol stream and points file descriptor 1 at stderr. A stray `print()` or a C library writing to fd 1 then lands in the log stream, not in the protocol. Each protocol line is flushed as it is written.
+
+**stderr.** One JSON object per line: `{"level", "event", ...}`. Each line passes through the redaction layers below before it is written. Request ids and method names are logged; parameters never are.
+
+**Launch command** (from the plugin's `python/` directory):
+
+```
+<venv>/bin/python -u -B -E -s -X utf8 -m schlage_helper
+```
+
+**Exit.** The helper exits with status 0 after answering `shutdown` or at end of stdin, without waiting for workers. A worker stuck in a cloud call doesn't keep the process alive. SIGTERM ends the process with Python's default handling.
+
+### Error object
+
+| Field | Meaning |
+| --- | --- |
+| `kind` | Error kind (table below). Node's retry and halt policy is keyed on it. |
+| `subkind` | Finer detail or `null` |
+| `httpStatus` | Integer 100–599 when the cloud returned an HTTP status, else `null` |
+| `excType` | Qualified class name of the exception, e.g. `pyschlage.exceptions.UnknownError`, or `null` |
+| `message` | **Fixed text chosen by `kind`.** It never contains exception text, server text, URLs or input |
+
+Classification reads only class names (including base classes, matched by `module.qualname` without importing the libraries) and two structured fields: `UnknownError.status_code` and `ClientError.response["Error"]["Code"]`. It follows `__cause__`, `__context__`, `.reason` and exception-valued `args`, with a bound of 16 links and protection against cycles. If classification itself fails, the result is `internal`/`classifier_failure`.
+
+| Kind | Subkinds | Source |
+| --- | --- | --- |
+| `auth_rejected` | `not_authorized`, `user_not_found`, `invalid_password`, `unclassified`, `warrant` | pyschlage `NotAuthorizedError` + Cognito code; pycognito `WarrantException` |
+| `auth_action_required` | `password_reset_required`, `user_not_confirmed`, `new_password_required` | Cognito code; pycognito `ForceChangePasswordException` |
+| `auth_unsupported` | `mfa_sms`, `mfa_software_token`, `mfa`, `challenge_unsupported` | pycognito MFA exceptions; `NotImplementedError` during `login` only |
+| `session_expired` | — | HTTP 401 |
+| `forbidden` | — | HTTP 403 |
+| `not_found` | — | HTTP 404 |
+| `conflict` | — | HTTP 409 |
+| `cloud_client` | — | Other HTTP 4xx |
+| `rate_limited` | `cloud`, `auth` | HTTP 429; Cognito `TooManyRequestsException`, `LimitExceededException`, `ThrottlingException` |
+| `cloud` | `http_5xx`, `unexpected_status`, `auth_service`, `unspecified` | HTTP 5xx; other Cognito codes; `UnknownError` with no status |
+| `dns` | — | urllib3 `NameResolutionError` or `socket.gaierror` anywhere in the chain |
+| `timeout` | `connect`, `read` | requests/botocore timeouts, `TimeoutError` |
+| `network` | `connection`, `endpoint` | requests `ConnectionError`, botocore `EndpointConnectionError`, `ConnectionError` |
+| `internal` | `unexpected`, `not_authenticated`, `token_verification`, `classifier_failure` | Anything else |
+| `protocol` | `line_too_long`, `not_utf8`, `malformed_json`, `not_object`, `bad_id`, `unknown_method`, `bad_request_fields`, `bad_params`, `worker_busy` | Unparseable request, or a worker that is still busy |
+| `backend_unavailable` | — | pyschlage not importable |
+
+Cognito uses the same `NotAuthorizedException` code for a wrong password and for a lockout after too many attempts, so the two can't be told apart.
+
+## Lock snapshot
+
+Each snapshot is built from a pyschlage `Lock` object and its allowlisted `get_diagnostics()`, never from raw device JSON. It has exactly these fields, in this order:
+
+| Field | Type / values | Source |
+| --- | --- | --- |
+| `deviceId` | string | `Lock.device_id` (required; locks without one are skipped and counted) |
+| `name` | string, ≤200 chars | `Lock.name` |
+| `modelName` | string, ≤64 | `Lock.model_name` |
+| `deviceType` | string, ≤64 | `Lock.device_type` (the devicetypeId) |
+| `family` | `encode` `encode_plus` `encode_lever` `arrive` `sense_pro` `selene` `sense` `adapter` `unknown` | device-type policy |
+| `maturity` | `standard` `experimental` `read_only` `unsupported` | device-type policy |
+| `transportClass` | `wifi` `ble` `generation_form` `family_form` `sense_bridge` `adapter` `unknown` | device-type policy |
+| `commandPolicy` | `eligible` `pending_d14` `refused` `read_only` `not_a_lock` | device-type policy |
+| `documentedType` | bool | whether the devicetypeId is in pyschlage's documented list |
+| `connected` | bool | `Lock.connected is True` |
+| `lockState` | `locked` `unlocked` `jammed` `unknown` | `Lock.is_locked`, `Lock.is_jammed` |
+| `batteryLevel` | int 0–100 or `null` | `Lock.battery_level`; anything else becomes `null`, never invented |
+| `batteryLow` | `normal` `low` `critical` `unknown` | `Lock.battery_low_state` |
+| `operatingMode` | `schlage` `homekit` `simultaneous` `unknown` `not_reported` | `Lock.operating_mode` |
+| `doorState` | `open` `closed` `faulty` `unknown` `not_reported` | `Lock.door_state` |
+| `firmwareVersion` | string ≤64 or `null` | `Lock.firmware_version` |
+| `lastActionKind` | `thumbturn` `keypad` `remote` `nfc` `one_touch` `unknown` | `Lock.lock_state_metadata.action_type` only; never the actor's name or UUID |
+| `lastContactAt` | UTC ISO 8601 ending `Z`, microseconds, or `null` | diagnostics `attributes.lastTalkedTime`, else `connectivityUpdated` |
+| `contactSource` | `lastTalkedTime` `connectivityUpdated` `none` | which source produced `lastContactAt` |
+| `fetchedAt` | UTC ISO 8601 | when the cloud read returned (helper clock) |
+| `fetchSeq` | int | the read's sequence number (see Runtime) |
+
+**Lock state mapping.**
+
+| pyschlage raw `lockState` | `(is_locked, is_jammed)` | `lockState` |
+| --- | --- | --- |
+| 1 LOCKED, 6 DEADLOCKED | `(True, False)` | `locked` |
+| 0 UNLOCKED, 5 PASSAGE_MODE | `(False, False)` | `unlocked` |
+| 2 JAMMED, 4 MOTOR_JAMMED | `(False, True)` | `jammed` |
+| −1 INVALID, 3 UNKNOWN, missing | `(None, None)` | `unknown` |
+
+Any other pair maps to `jammed` if `is_jammed is True`, otherwise to `unknown`.
+
+**Action kinds.**
+
+| pyschlage `action_type` | `lastActionKind` |
+| --- | --- |
+| `thumbTurn` | `thumbturn` |
+| `accesscode` | `keypad` |
+| `virtualKey` | `remote` |
+| `AppleHomeNFC` | `nfc` |
+| `1touchLocking` | `one_touch` |
+| `deepQuery`, anything else | `unknown` |
+
+`deepQuery` is the cloud polling the lock, not anyone acting on it.
+
+**Timestamps.**
+- Timestamps are ISO 8601. A value without a UTC offset is **assumed to be UTC**. That's an inference; the M2b probe prints `now − lastTalkedTime` to check it.
+- Unparseable values, pyschlage's `<REDACTED>` placeholder, and strings over 64 characters all become `null`.
+
+**Fields never read:** MAC address, serial number, users, access codes, `CAT`/`SAT`, and the actor's UUID and code name. Tests plant synthetic secrets in those attributes and assert that none of them reach the snapshot.
+
+## Device-type policy
+
+There are 44 documented devicetypeIds. Each is classified explicitly, and the full table is in `python/tests/test_policy.py`.
+
+| Form | Example | `transportClass` | `commandPolicy` today |
+| --- | --- | --- | --- |
+| `…ble`, `…ble2`, `…ble3` | `be489ble2` | `ble` | `refused` (always, even if allowlisted) |
+| `…wifi`, `…wifi2`, `…wifi3` | `be489wifi` | `wifi` | `pending_d14` |
+| `…wb`, `…wb2`, `…wb3` | `be489wb2` | `generation_form` | `pending_d14` |
+| Bare family prefix | `be489` | `family_form` | `pending_d14` |
+| `be479` (Sense via BR400) | `be479` | `sense_bridge` | `read_only` |
+| `br400` (adapter) | `br400` | `adapter` | `not_a_lock` |
+| Known prefix, undocumented suffix | `be459wifi2`, `be489wifi4` | per suffix, or `unknown` | `read_only` (`refused` if BLE) |
+| Unknown prefix, empty or non-string | `zz999wifi` | `unknown` | `read_only` |
+
+**Families and maturity.**
+- Standard: Encode (`be489`), Encode Plus (`be499`), Encode Lever (`fe789`).
+- Experimental: Arrive (`be459`), Sense Pro (`be889`) and the four Selene prefixes. Selene availability is unknown.
+- Read-only: Sense (`be479`).
+
+**D14.** `COMMAND_ALLOWLIST` is empty until the M2b probe reports a real devicetypeId. `pending_d14` means "not eligible yet". Matching ignores case and surrounding whitespace.
+
+### Pre-write check (`set_locked` refusal reasons)
+
+The command worker runs these checks in this order on a snapshot from a fresh read, immediately before the write:
+
+| Order | Reason | Refused when |
+| --- | --- | --- |
+| 0 | `missing_from_list` | `deviceId` is not in the fresh read |
+| 1 | `ble_transport` | `commandPolicy` is `refused` |
+| 2 | `not_a_lock` | `commandPolicy` is `not_a_lock` |
+| 3 | `read_only_type` | `commandPolicy` is `read_only` |
+| 4 | `not_allowlisted` | `commandPolicy` is anything but `eligible` (today: all `pending_d14`) |
+| 5 | `unlock_not_allowed` | unlock requested with `allowUnlock: false` |
+| 6 | `disconnected` | `connected` is not `true` |
+| 7 | `operating_mode` | mode is not `schlage` or `not_reported` (HomeKit modes and unrecognised modes are refused) |
+| 8 | `no_contact_time` | `contactSource` is not `lastTalkedTime` (confirmation needs it) |
+| 9 | `contact_threshold_uncalibrated` | no contact threshold yet (calibrated from the M2b soak, Q7) |
+| 10 | `contact_stale` | contact older than the threshold, or more than 120 s in the future (clock skew) |
+
+## Log identifiers
+
+- **Log id:** a lock appears in logs as `lock#` followed by the first 12 hex characters of `sha256("homebridge-schlage-cloud:" + deviceId)`.
+- **Test vector:** device id `00000000-0000-4000-8000-00000000a001` gives `lock#81098e34be87`. The Node implementation must reproduce it.
+- **Redaction:** stderr lines are redacted in two layers:
+  1. exact values the helper knows are secret;
+  2. patterns: email, JWT, UUID, MAC, hex runs of 24+ characters, base64 runs of 32+ characters that contain a digit.
+
+  `lock#` ids are short enough to pass through unchanged.

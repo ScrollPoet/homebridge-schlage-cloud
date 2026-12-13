@@ -1,0 +1,9 @@
+# Development and test dependencies for the Python helper.
+# Exact pins. pytest's runtime dependencies are listed explicitly and the
+# file is installed with --no-deps, so this is the complete set.
+# Hashes are added at M2a, when the lock tooling (uv) is installed.
+pytest==9.2.0
+iniconfig==2.3.1
+packaging==26.4
+pluggy==1.7.0
+pygments==2.21.0
