@@ -37,7 +37,7 @@ def run(cmd, requests, timeout=10):
     """Converse like Node: send one request, wait for its response, repeat.
 
     Every request line gets exactly one response line. After the last
-    response, stdin is closed and the process must exit 0.
+    response, stdin is closed (by communicate) and the process must exit 0.
     """
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, cwd=PYTHON_DIR, env=ENV)
@@ -49,7 +49,9 @@ def run(cmd, requests, timeout=10):
             line = proc.stdout.readline()
             assert line, "helper closed stdout early"
             out_lines.append(line)
-        proc.stdin.close()
+        # communicate() closes stdin itself (the helper then sees EOF and
+        # exits). Don't close it first: on Python 3.11/3.12 communicate()
+        # flushes stdin unconditionally and raises "flush of closed file".
         rest, err = proc.communicate(timeout=timeout)
     finally:
         if proc.poll() is None:

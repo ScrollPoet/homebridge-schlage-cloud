@@ -55,7 +55,10 @@ BAD = [
     (b'{"id":1,"method":"hello"\xff}', "not_utf8", None),
     ("{not json", "malformed_json", None),
     ("[" * 100000 + "]" * 100000, "line_too_long", None),
-    ("[" * 20000 + "]" * 20000, "not_object", None),  # deep but valid JSON: rejected, no crash
+    # Deep but valid JSON must be rejected without crashing. Which subkind depends on the
+    # Python version: 3.11-3.13 raise RecursionError while parsing (-> malformed_json);
+    # 3.14 parses it and then rejects the top-level list (-> not_object). Both are correct.
+    ("[" * 20000 + "]" * 20000, ("malformed_json", "not_object"), None),
     ("[1,2]", "not_object", None),
     ('"hello"', "not_object", None),
     (line({"method": "hello"}), "bad_id", None),
@@ -86,7 +89,8 @@ BAD = [
 def test_bad_requests_are_rejected(raw, subkind, request_id):
     with pytest.raises(ProtocolError) as caught:
         parse_request(raw)
-    assert caught.value.subkind == subkind
+    accepted = subkind if isinstance(subkind, tuple) else (subkind,)
+    assert caught.value.subkind in accepted
     assert caught.value.request_id == request_id
     wire = json.loads(encode_protocol_error(caught.value))
     assert wire == {
@@ -94,7 +98,7 @@ def test_bad_requests_are_rejected(raw, subkind, request_id):
         "ok": False,
         "error": {
             "kind": "protocol",
-            "subkind": subkind,
+            "subkind": caught.value.subkind,
             "httpStatus": None,
             "excType": None,
             "message": MESSAGES[Kind.PROTOCOL],
