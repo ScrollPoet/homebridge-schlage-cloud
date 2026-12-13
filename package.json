@@ -17,6 +17,7 @@
   ],
   "files": [
     "dist/",
+    "config.schema.json",
     "python/schlage_helper/__init__.py",
     "python/schlage_helper/__main__.py",
     "python/schlage_helper/backend.py",

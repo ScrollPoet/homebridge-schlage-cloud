@@ -1,0 +1,90 @@
+{
+  "pluginAlias": "SchlageCloud",
+  "pluginType": "platform",
+  "singular": true,
+  "headerDisplay": "**Unofficial.** Not affiliated with or endorsed by Schlage, Allegion, Home Assistant or the pyschlage maintainer.\n\n**This version is read-only:** it shows lock state and battery level. Lock and unlock requests from HomeKit are refused.\n\n**First start downloads software.** The plugin builds a private Python environment in Homebridge storage and downloads hash-pinned packages (about 70 MB) from PyPI. It needs CPython 3.11 to 3.15. Windows and 32-bit ARM Linux are not supported.\n\nRunning this plugin as a **child bridge** is recommended.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "title": "Name",
+        "type": "string",
+        "default": "Schlage",
+        "required": true
+      },
+      "username": {
+        "title": "Schlage account email",
+        "type": "string",
+        "format": "email",
+        "required": true,
+        "description": "The email address you use to sign in to the Schlage Home app."
+      },
+      "password": {
+        "title": "Schlage account password",
+        "type": "string",
+        "widget": "password",
+        "required": true,
+        "description": "Stored in Homebridge's config.json, like other plugin credentials. Never written to the plugin's logs."
+      },
+      "pollInterval": {
+        "title": "Poll interval (seconds)",
+        "type": "integer",
+        "minimum": 30,
+        "maximum": 120,
+        "placeholder": 30,
+        "description": "How often to read lock state from the Schlage cloud. 30 to 120 seconds."
+      },
+      "lowBatteryThreshold": {
+        "title": "Low battery threshold (%)",
+        "type": "integer",
+        "minimum": 5,
+        "maximum": 50,
+        "placeholder": 20,
+        "description": "Used only when the lock does not report its own low-battery state."
+      },
+      "disableUnlock": {
+        "title": "Disable unlock",
+        "type": "boolean",
+        "description": "Refuse unlock requests from HomeKit. This version refuses all lock and unlock requests anyway; the setting takes effect once commands are supported."
+      },
+      "includeHomeKitModeLocks": {
+        "title": "Include locks paired directly with HomeKit",
+        "type": "boolean",
+        "description": "By default, locks in native HomeKit mode are skipped, because HomeKit already controls them. When included, they are read-only."
+      },
+      "debugLogging": {
+        "title": "Debug logging",
+        "type": "boolean",
+        "description": "Print this plugin's debug messages in the normal log, marked [debug]."
+      },
+      "pythonPath": {
+        "title": "Python interpreter",
+        "type": "string",
+        "placeholder": "/opt/homebrew/bin/python3.14",
+        "description": "Absolute path to a CPython 3.11-3.15 interpreter. Leave empty to search automatically."
+      }
+    }
+  },
+  "layout": [
+    "name",
+    "username",
+    "password",
+    {
+      "type": "fieldset",
+      "title": "Polling and battery",
+      "items": ["pollInterval", "lowBatteryThreshold"]
+    },
+    {
+      "type": "fieldset",
+      "title": "Locks",
+      "items": ["disableUnlock", "includeHomeKitModeLocks"]
+    },
+    {
+      "type": "fieldset",
+      "title": "Advanced",
+      "expandable": true,
+      "expanded": false,
+      "items": ["debugLogging", "pythonPath"]
+    }
+  ]
+}

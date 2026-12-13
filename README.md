@@ -1,22 +1,51 @@
 # homebridge-schlage-cloud
 
-> **Status: pre-alpha. Not usable yet.** This repository contains no working plugin code. Do not install it.
+> **Status: pre-alpha, read-only.** The plugin shows lock state and battery level, and refuses every lock and unlock request from HomeKit. It is not published and is not ready for general use.
 
-An unofficial [Homebridge](https://homebridge.io) plugin that will expose Schlage Wi-Fi locks to Apple HomeKit through the Schlage cloud. It will wrap the Python library [pyschlage](https://github.com/dknowles2/pyschlage) instead of reimplementing it.
+An unofficial [Homebridge](https://homebridge.io) plugin that exposes Schlage Wi-Fi locks to Apple HomeKit through the Schlage cloud. It wraps the Python library [pyschlage](https://github.com/dknowles2/pyschlage) instead of reimplementing it.
 
 ## Not affiliated
 
 This project is unofficial. It is not affiliated with, endorsed by, or supported by Schlage, Allegion, Home Assistant, or the maintainer of pyschlage. It talks to an undocumented cloud API that can change without notice.
 
-## How it will work (planned)
+## How it works
 
 - A Homebridge dynamic platform plugin written in TypeScript. Running it as a child bridge is recommended.
 - A single long-lived Python helper process that wraps pyschlage. The plugin and the helper exchange newline-delimited JSON over standard input and output.
-- Lock state and battery level are read first. Lock and unlock commands come later, and they are confirmed by reading the lock's state back from the cloud.
+- Lock state and battery level are read now. Lock and unlock commands come later, and they will be confirmed by reading the lock's state back from the cloud.
 
-## Runtime download (planned)
+## Configuration
 
-On first start, the plugin will download hash-pinned Python packages from PyPI into the Homebridge storage directory. _Approximate download size: to be measured._
+Configure the plugin in the Homebridge UI. The password field is masked. A minimal entry in `config.json` looks like this (placeholders only):
+
+```json
+{
+  "platform": "SchlageCloud",
+  "name": "Schlage",
+  "username": "you@example.com",
+  "password": "<enter in the Homebridge UI>"
+}
+```
+
+| Option | Default | Notes |
+| --- | --- | --- |
+| `pollInterval` | 30 | Seconds between cloud reads, 30 to 120. |
+| `lowBatteryThreshold` | 20 | Percent. Used only when the lock does not report its own low-battery state. |
+| `disableUnlock` | false | Refuse unlock requests. Has no effect yet: this version refuses all requests. |
+| `includeHomeKitModeLocks` | false | Show locks in native HomeKit mode, read-only. They are skipped by default. |
+| `debugLogging` | false | Print the plugin's debug messages in the normal log, marked `[debug]`. |
+| `pythonPath` | (search) | Absolute path to a CPython 3.11 to 3.15 interpreter. |
+
+What HomeKit shows:
+
+- **No Response** until the first successful read after each start, and whenever the plugin cannot vouch for the lock: the cloud has not been read successfully for a few minutes, the lock is offline or missing from the account, or sign-in failed.
+- **Unknown** when the lock has not been in contact with the cloud recently enough, so the cloud's state may be out of date.
+- A wrong password stops the plugin from signing in again until Homebridge restarts. It also never tries more than 3 sign-ins per hour.
+- The plugin never removes an accessory. If a lock disappears from the account, the plugin logs how to remove it in the Homebridge UI.
+
+## Runtime download
+
+On first start, the plugin downloads hash-pinned Python packages from PyPI into the Homebridge storage directory, about 70 MB once installed.
 
 ## Platforms (planned)
 

@@ -1,0 +1,10 @@
+{
+  "platforms": [
+    {
+      "platform": "SchlageCloud",
+      "name": "Schlage",
+      "username": "you@example.com",
+      "password": "<enter in the Homebridge UI>"
+    }
+  ]
+}

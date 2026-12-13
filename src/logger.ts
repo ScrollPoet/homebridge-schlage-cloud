@@ -3,6 +3,8 @@
  * and tests use a recording logger. Messages passed here must already be
  * safe to print: redaction happens before a message reaches a logger.
  */
+import type { Redactor } from "./redact.js";
+
 export interface Logger {
   debug(message: string): void;
   info(message: string): void;
@@ -16,3 +18,23 @@ export const silentLogger: Logger = {
   warn: () => undefined,
   error: () => undefined,
 };
+
+/**
+ * The logger the platform hands to every module.
+ *
+ * - Every message passes through the `Redactor` once more, as a last layer:
+ *   callers already build messages from fixed text, `lock#` ids and enum
+ *   values, so this should never change anything.
+ * - With `debugLogging` on, debug lines are printed at info level with a
+ *   `[debug]` prefix (C11): Homebridge's own debug output needs `-D` for the
+ *   whole bridge.
+ */
+export function pluginLogger(base: Logger, redactor: Redactor, debugAsInfo: boolean): Logger {
+  const r = (m: string): string => redactor.redact(m);
+  return {
+    debug: debugAsInfo ? (m) => base.info(`[debug] ${r(m)}`) : (m) => base.debug(r(m)),
+    info: (m) => base.info(r(m)),
+    warn: (m) => base.warn(r(m)),
+    error: (m) => base.error(r(m)),
+  };
+}

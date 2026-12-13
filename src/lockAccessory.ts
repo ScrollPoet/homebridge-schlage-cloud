@@ -1,0 +1,187 @@
+/**
+ * One lock as a HomeKit accessory (plan §5): AccessoryInformation,
+ * LockMechanism and, once the lock has reported a battery level, Battery.
+ *
+ * - `onGet` answers from the in-memory evaluation (stateMapping.ts) and never
+ *   waits on the cloud. An unavailable answer throws
+ *   SERVICE_COMMUNICATION_FAILURE, which HomeKit shows as No Response.
+ * - Changes are pushed with `updateCharacteristic`: the value, or a
+ *   `HapStatusError` when a characteristic becomes unavailable. Unchanged
+ *   answers are not pushed again.
+ * - **This version is read-only (M4, C6).** `LockTargetState` stays the
+ *   standard writable characteristic, but every write is refused with
+ *   NOT_ALLOWED_IN_CURRENT_STATE before anything reaches the helper, and the
+ *   target is pushed back so the Home app does not stay on the request.
+ */
+import type { API, Characteristic, CharacteristicValue, PlatformAccessory, Service, WithUUID } from "homebridge";
+import type { LockSnapshot } from "./helper/protocol.js";
+import { serialNumber } from "./ids.js";
+import type { Logger } from "./logger.js";
+import type { Answer, Evaluation } from "./stateMapping.js";
+
+export const MANUFACTURER = "Schlage";
+export const FALLBACK_MODEL = "Schlage lock";
+/** HAP's FirmwareRevision form: x[.y[.z]], digits only. */
+const FIRMWARE_RE = /^\d+(?:\.\d+){0,2}$/;
+export const WRITE_REFUSED_LOG_MS = 10 * 60_000;
+
+type CharType = WithUUID<new () => Characteristic>;
+
+export interface LockAccessoryOptions {
+  api: API;
+  accessory: PlatformAccessory;
+  logId: string;
+  deviceId: string;
+  log: Logger;
+  /** The current evaluation for this lock. */
+  evaluate: () => Evaluation;
+  now?: () => number;
+}
+
+export class LockAccessory {
+  private readonly api: API;
+  readonly accessory: PlatformAccessory;
+  private readonly log: Logger;
+  private readonly now: () => number;
+  private readonly lock: Service;
+  private battery: Service | undefined;
+  /** What was last pushed, per characteristic UUID: a value, or "error". */
+  private readonly pushed = new Map<string, CharacteristicValue | "error">();
+  private lastWriteLogAt: number | null = null;
+  private firmwareWarned = false;
+
+  constructor(private readonly opts: LockAccessoryOptions) {
+    this.api = opts.api;
+    this.accessory = opts.accessory;
+    this.log = opts.log;
+    this.now = opts.now ?? Date.now;
+    const { Service: S, Characteristic: C } = this.api.hap;
+
+    const info = this.accessory.getService(S.AccessoryInformation) ?? this.accessory.addService(S.AccessoryInformation);
+    info.setCharacteristic(C.Manufacturer, MANUFACTURER);
+    info.setCharacteristic(C.SerialNumber, serialNumber(opts.deviceId));
+    if (!info.getCharacteristic(C.Model).value) info.setCharacteristic(C.Model, FALLBACK_MODEL);
+
+    this.lock = this.accessory.getService(S.LockMechanism) ?? this.accessory.addService(S.LockMechanism, this.accessory.displayName);
+    this.lock.getCharacteristic(C.LockCurrentState).onGet(() => this.answer(C.LockCurrentState));
+    this.lock.getCharacteristic(C.LockTargetState)
+      .onGet(() => this.answer(C.LockTargetState))
+      .onSet((value) => this.refuseWrite(value));
+
+    const cachedBattery = this.accessory.getService(S.Battery);
+    if (cachedBattery) this.wireBattery(cachedBattery);
+  }
+
+  /** Model, firmware and the battery service follow the latest snapshot. */
+  applySnapshot(s: LockSnapshot): void {
+    const { Service: S, Characteristic: C } = this.api.hap;
+    const info = this.accessory.getService(S.AccessoryInformation);
+    if (info) {
+      if (s.modelName.trim() !== "") info.updateCharacteristic(C.Model, s.modelName.trim());
+      if (s.firmwareVersion !== null && FIRMWARE_RE.test(s.firmwareVersion)) {
+        info.updateCharacteristic(C.FirmwareRevision, s.firmwareVersion);
+      } else if (s.firmwareVersion !== null && !this.firmwareWarned) {
+        this.firmwareWarned = true;
+        this.log.debug(`${this.opts.logId}: firmware version is not in HomeKit's x.y.z form; not shown.`);
+      }
+    }
+    if (!this.battery && s.batteryLevel !== null) {
+      this.wireBattery(this.accessory.addService(S.Battery, `${this.accessory.displayName} Battery`));
+    }
+  }
+
+  /** Push every characteristic whose answer changed. */
+  refresh(): void {
+    const { Characteristic: C } = this.api.hap;
+    const ev = this.opts.evaluate();
+    this.push(this.lock, C.LockCurrentState, this.currentValue(ev));
+    this.push(this.lock, C.LockTargetState, this.targetValue(ev));
+    if (this.battery) {
+      this.push(this.battery, C.BatteryLevel, ev.batteryLevel);
+      this.push(this.battery, C.StatusLowBattery, this.lowValue(ev));
+      this.push(this.battery, C.ChargingState, ev.unavailable ? null : C.ChargingState.NOT_CHARGEABLE);
+    }
+  }
+
+  get hasBattery(): boolean {
+    return this.battery !== undefined;
+  }
+
+  // ---------------------------------------------------------------- internals
+
+  private wireBattery(service: Service): void {
+    const { Characteristic: C } = this.api.hap;
+    this.battery = service;
+    service.getCharacteristic(C.BatteryLevel).onGet(() => this.answer(C.BatteryLevel));
+    service.getCharacteristic(C.StatusLowBattery).onGet(() => this.answer(C.StatusLowBattery));
+    service.getCharacteristic(C.ChargingState).onGet(() => this.answer(C.ChargingState));
+  }
+
+  private answer(type: CharType): CharacteristicValue {
+    const { Characteristic: C } = this.api.hap;
+    const ev = this.opts.evaluate();
+    let v: Answer<number>;
+    switch (type.UUID) {
+      case C.LockCurrentState.UUID: v = this.currentValue(ev); break;
+      case C.LockTargetState.UUID: v = this.targetValue(ev); break;
+      case C.BatteryLevel.UUID: v = ev.batteryLevel; break;
+      case C.StatusLowBattery.UUID: v = this.lowValue(ev); break;
+      case C.ChargingState.UUID: v = ev.unavailable ? null : C.ChargingState.NOT_CHARGEABLE; break;
+      default: v = null;
+    }
+    if (v === null) throw this.unavailableError();
+    return v;
+  }
+
+  private refuseWrite(value: CharacteristicValue): never {
+    const { Characteristic: C, HapStatusError, HAPStatus } = this.api.hap;
+    const now = this.now();
+    if (this.lastWriteLogAt === null || now - this.lastWriteLogAt >= WRITE_REFUSED_LOG_MS) {
+      this.lastWriteLogAt = now;
+      const what = value === C.LockTargetState.SECURED ? "lock" : "unlock";
+      this.log.info(`${this.opts.logId}: HomeKit asked to ${what}. This version is read-only and refuses lock and unlock requests.`);
+    }
+    // Put the target back once HAP-NodeJS has answered the write.
+    setImmediate(() => {
+      this.pushed.delete(C.LockTargetState.UUID);
+      this.refresh();
+    });
+    throw new HapStatusError(HAPStatus.NOT_ALLOWED_IN_CURRENT_STATE);
+  }
+
+  private currentValue(ev: Evaluation): Answer<number> {
+    const S = this.api.hap.Characteristic.LockCurrentState;
+    switch (ev.current) {
+      case "secured": return S.SECURED;
+      case "unsecured": return S.UNSECURED;
+      case "jammed": return S.JAMMED;
+      case "unknown": return S.UNKNOWN;
+      default: return null;
+    }
+  }
+
+  private targetValue(ev: Evaluation): Answer<number> {
+    const T = this.api.hap.Characteristic.LockTargetState;
+    if (ev.target === null) return null;
+    return ev.target === "secured" ? T.SECURED : T.UNSECURED;
+  }
+
+  private lowValue(ev: Evaluation): Answer<number> {
+    const L = this.api.hap.Characteristic.StatusLowBattery;
+    if (ev.lowBattery === null) return null;
+    return ev.lowBattery ? L.BATTERY_LEVEL_LOW : L.BATTERY_LEVEL_NORMAL;
+  }
+
+  private push(service: Service, type: CharType, value: Answer<number>): void {
+    const key: CharacteristicValue | "error" = value === null ? "error" : value;
+    if (this.pushed.get(type.UUID) === key) return;
+    this.pushed.set(type.UUID, key);
+    if (value === null) service.updateCharacteristic(type, this.unavailableError());
+    else service.updateCharacteristic(type, value);
+  }
+
+  private unavailableError(): Error {
+    const { HapStatusError, HAPStatus } = this.api.hap;
+    return new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+  }
+}

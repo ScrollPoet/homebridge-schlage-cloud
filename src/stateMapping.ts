@@ -1,0 +1,143 @@
+/**
+ * The per-characteristic table (plan §5, decisions C4 and C5), as one pure
+ * function. It knows nothing about HAP: it returns plain values, and
+ * `lockAccessory.ts` turns them into HAP constants or a
+ * `SERVICE_COMMUNICATION_FAILURE` error.
+ *
+ * | Row | Condition                                    | Current       | Target           | Battery            |
+ * |-----|----------------------------------------------|---------------|------------------|--------------------|
+ * | 1   | unavailable (see `Unavailable`)              | error         | error            | error              |
+ * | 2   | lockState unknown, or contact stale          | UNKNOWN       | last known (C4)  | value, else error  |
+ * | 3   | contact fresh, jammed                        | JAMMED        | last known (C4)  | value, else error  |
+ * | 4   | contact fresh, locked / unlocked             | SECURED/UNSEC | equals current   | value, else error  |
+ *
+ * "Last known" is the last locked/unlocked value of any snapshot this
+ * process applied. If there is none, the target is an error rather than an
+ * invented value. Cached state from a previous run is never used.
+ */
+import type { LockSnapshot } from "./helper/protocol.js";
+
+/** Allowance for the cloud's clock running ahead of ours (plan §6). */
+export const CONTACT_SKEW_MS = 120_000;
+
+export type Unavailable =
+  | "helper_not_ready"
+  | "not_signed_in"
+  | "no_data"
+  | "missing"
+  | "homekit_mode"
+  | "fetch_stale"
+  | "disconnected";
+
+export type Uncertain = "lock_state_unknown" | "contact_stale";
+export type CurrentState = "secured" | "unsecured" | "jammed" | "unknown";
+export type TargetState = "secured" | "unsecured";
+
+/** `null` means: answer with SERVICE_COMMUNICATION_FAILURE. */
+export type Answer<T> = T | null;
+
+export interface LockView {
+  /** The last snapshot applied for this lock in this process, or null. */
+  snapshot: LockSnapshot | null;
+  /** Node's clock when that snapshot was applied (fetch freshness, per lock). */
+  appliedAt: number | null;
+  presence: "present" | "missing" | "homekit_mode";
+  lastKnownTarget: TargetState | null;
+}
+
+export interface GlobalView {
+  helperReady: boolean;
+  signedIn: boolean;
+  fetchStaleAfterMs: number;
+  lowBatteryThreshold: number;
+}
+
+export interface Evaluation {
+  unavailable: Unavailable | null;
+  uncertain: Uncertain | null;
+  current: Answer<CurrentState>;
+  target: Answer<TargetState>;
+  batteryLevel: Answer<number>;
+  lowBattery: Answer<boolean>;
+}
+
+const UNAVAILABLE_ANSWERS = { current: null, target: null, batteryLevel: null, lowBattery: null } as const;
+
+export function evaluate(lock: LockView, global: GlobalView, now: number): Evaluation {
+  const reason = unavailableReason(lock, global, now);
+  if (reason !== null) return { unavailable: reason, uncertain: null, ...UNAVAILABLE_ANSWERS };
+  const s = lock.snapshot as LockSnapshot; // non-null: checked by unavailableReason
+
+  const batteryLevel = s.batteryLevel;
+  const lowBattery = lowBatteryAnswer(s, global.lowBatteryThreshold);
+  const battery = { batteryLevel, lowBattery };
+
+  let uncertain: Uncertain | null = null;
+  if (!contactFresh(s, now)) uncertain = "contact_stale";
+  else if (s.lockState === "unknown") uncertain = "lock_state_unknown";
+  if (uncertain !== null) {
+    return { unavailable: null, uncertain, current: "unknown", target: lock.lastKnownTarget, ...battery };
+  }
+  if (s.lockState === "jammed") {
+    return { unavailable: null, uncertain: null, current: "jammed", target: lock.lastKnownTarget, ...battery };
+  }
+  const state: TargetState = s.lockState === "locked" ? "secured" : "unsecured";
+  return { unavailable: null, uncertain: null, current: state, target: state, ...battery };
+}
+
+function unavailableReason(lock: LockView, global: GlobalView, now: number): Unavailable | null {
+  if (!global.helperReady) return "helper_not_ready";
+  if (!global.signedIn) return "not_signed_in";
+  if (lock.snapshot === null || lock.appliedAt === null) return "no_data";
+  if (lock.presence === "missing") return "missing";
+  if (lock.presence === "homekit_mode") return "homekit_mode";
+  if (now - lock.appliedAt > global.fetchStaleAfterMs) return "fetch_stale";
+  if (!lock.snapshot.connected) return "disconnected";
+  return null;
+}
+
+/** Contact freshness (plan §6, clock 2), with the snapshot's own threshold. */
+export function contactFresh(s: LockSnapshot, now: number): boolean {
+  const at = contactTime(s);
+  if (at === null) return false;
+  const age = now - at;
+  if (age < -CONTACT_SKEW_MS) return false;
+  return Math.max(age, 0) <= s.contactStaleAfterS * 1000;
+}
+
+function contactTime(s: LockSnapshot): number | null {
+  if (s.contactSource === "none" || s.lastContactAt === null) return null;
+  const t = Date.parse(s.lastContactAt);
+  return Number.isNaN(t) ? null : t;
+}
+
+function lowBatteryAnswer(s: LockSnapshot, threshold: number): Answer<boolean> {
+  if (s.batteryLow === "low" || s.batteryLow === "critical") return true;
+  if (s.batteryLow === "normal") return false;
+  return s.batteryLevel === null ? null : s.batteryLevel <= threshold;
+}
+
+/** The locked/unlocked value a snapshot reports, for `lastKnownTarget`. */
+export function reportedTarget(s: LockSnapshot): TargetState | null {
+  if (s.lockState === "locked") return "secured";
+  if (s.lockState === "unlocked") return "unsecured";
+  return null;
+}
+
+/**
+ * The next moment at which `evaluate` could give a different answer with no
+ * new input: the fetch-stale boundary, the contact-stale boundary, or the end
+ * of a future-skew window. Null if nothing is pending.
+ */
+export function nextBoundary(lock: LockView, global: GlobalView, now: number): number | null {
+  const candidates: number[] = [];
+  if (lock.appliedAt !== null) candidates.push(lock.appliedAt + global.fetchStaleAfterMs + 1);
+  const s = lock.snapshot;
+  const at = s === null ? null : contactTime(s);
+  if (s !== null && at !== null) {
+    candidates.push(at - CONTACT_SKEW_MS); // a future contact time becomes acceptable
+    candidates.push(at + s.contactStaleAfterS * 1000 + 1);
+  }
+  const future = candidates.filter((t) => t > now);
+  return future.length === 0 ? null : Math.min(...future);
+}

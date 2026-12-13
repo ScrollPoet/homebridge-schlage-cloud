@@ -1,0 +1,452 @@
+/**
+ * The platform end to end with a fake helper: real HAP-NodeJS services and
+ * characteristics, fake timers, synthetic data. No network, no cloud, no
+ * Homebridge server.
+ */
+import { EventEmitter } from "node:events";
+import { mkdir } from "node:fs/promises";
+import type { Logging } from "homebridge";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { FetchOrder } from "../src/helper/fetchOrder.js";
+import type { RpcFailure, RpcMethod, RpcResult } from "../src/helper/helperClient.js";
+import type { MethodMap } from "../src/helper/protocol.js";
+import { PythonEnvError, storagePaths, type EnsureOptions, type PythonEnvironment } from "../src/helper/pythonEnv.js";
+import { accessoryUuidSeed, logId, serialNumber } from "../src/ids.js";
+import { SchlagePlatform, type PlatformHelper } from "../src/platform.js";
+import { SYNTHETIC_DEVICE_ID } from "./support/fixtures.js";
+import { asPlatformAccessory, FakeApi, FakePlatformAccessory, hap, NO_RESPONSE, read, write } from "./support/fakeHomebridge.js";
+import { RecordingLogger } from "./support/logger.js";
+import { makeScratchDir } from "./support/scratch.js";
+import { isoAt, snap } from "./support/snapshots.js";
+
+const C = hap.Characteristic;
+const S = hap.Service;
+const USER = "synthetic.platform@example.invalid";
+const PASS = ["synthetic", "platform", "pw"].join("-");
+const ID = SYNTHETIC_DEVICE_ID;
+const ID2 = "00000000-0000-4000-8000-00000000b002";
+
+type Reply<M extends RpcMethod> = MethodMap[M]["result"] | { fail: Pick<RpcFailure, "kind" | "subkind"> };
+
+/** A scripted helper. `list` builds each list_locks reply from the current time. */
+class FakeHelper extends EventEmitter implements PlatformHelper {
+  generation = 0;
+  calls: RpcMethod[] = [];
+  loginReplies: Array<Reply<"login">> = [];
+  list: () => Reply<"list_locks"> = () => ({ locks: [], skipped: 0, fetchSeq: 1 });
+  shutdowns = 0;
+  fetchOrder: FetchOrder | null = null;
+  private seq = 0;
+
+  start(): void {
+    this.generation += 1;
+    this.seq = 0;
+    // As HelperClient.spawnChild does for every new process.
+    this.fetchOrder?.reset(this.generation);
+    queueMicrotask(() => this.emit("ready", { generation: this.generation }));
+  }
+  crash(): void {
+    this.emit("exited", { generation: this.generation, willRestart: true });
+  }
+  async shutdown(): Promise<void> {
+    this.shutdowns += 1;
+    this.emit("exited", { generation: this.generation, willRestart: false });
+  }
+  isWorkerBusy(): boolean {
+    return false;
+  }
+  nextSeq(): number {
+    this.seq += 1;
+    return this.seq;
+  }
+  request<M extends RpcMethod>(method: M, _params: MethodMap[M]["params"]): Promise<RpcResult<M>> {
+    this.calls.push(method);
+    let reply: unknown;
+    if (method === "login") reply = this.loginReplies.shift() ?? {};
+    else if (method === "list_locks") reply = this.list();
+    else throw new Error(`unexpected ${method}`);
+    const r = reply as Record<string, unknown>;
+    const out = "fail" in r
+      ? { ok: false, error: { ...(r.fail as object), httpStatus: null, excType: null, outcomeUnknown: false }, generation: this.generation }
+      : { ok: true, result: r, generation: this.generation };
+    return Promise.resolve(out as RpcResult<M>);
+  }
+}
+
+let scratch: Awaited<ReturnType<typeof makeScratchDir>>;
+let api: FakeApi;
+let log: RecordingLogger;
+let helper: FakeHelper;
+let helpersCreated: number;
+let ensureCalls: EnsureOptions[];
+let ensureImpl: (o: EnsureOptions) => Promise<PythonEnvironment>;
+let platform: SchlagePlatform;
+let budget: { logins: number; tryAcquire: () => Promise<{ allowed: true; attemptsInWindow: number }> };
+
+const ENV = { launch: { command: "/nonexistent", args: [], cwd: "/nonexistent", env: {} } } as unknown as PythonEnvironment;
+
+function hbLog(): Logging {
+  return log as unknown as Logging;
+}
+
+function makePlatform(config: Record<string, unknown> = { platform: "SchlageCloud", username: USER, password: PASS }): SchlagePlatform {
+  platform = new SchlagePlatform(hbLog(), { platform: "SchlageCloud", ...config }, api.asApi(), {
+    storagePath: scratch.path,
+    ensureEnvironment: (o) => {
+      ensureCalls.push(o);
+      return ensureImpl(o);
+    },
+    createHelper: (_launch, fetchOrder) => {
+      helpersCreated += 1;
+      // A rebuild creates a new supervisor; carry the script over.
+      if (helpersCreated > 1) {
+        const next = new FakeHelper();
+        next.list = helper.list;
+        helper = next;
+      }
+      helper.fetchOrder = fetchOrder;
+      return helper;
+    },
+    random: () => 0.5,
+    budget,
+  });
+  return platform;
+}
+
+function lockList(over: Parameters<typeof snap>[0] = {}, ids: string[] = [ID]): () => Reply<"list_locks"> {
+  return () => {
+    const fetchSeq = helper.nextSeq();
+    const locks = ids.map((deviceId) => snap({ deviceId, lastContactAt: isoAt(Date.now() - 60_000), fetchSeq, ...over }));
+    return { locks, skipped: 0, fetchSeq };
+  };
+}
+
+const settle = () => vi.advanceTimersByTimeAsync(0);
+
+function lockService(a: FakePlatformAccessory) {
+  const s = a.getService(S.LockMechanism);
+  if (!s) throw new Error("no LockMechanism");
+  return s;
+}
+
+async function startedWithOneLock(over: Parameters<typeof snap>[0] = {}): Promise<FakePlatformAccessory> {
+  helper.list = lockList(over);
+  makePlatform();
+  api.launch();
+  await settle();
+  const acc = api.registered[0];
+  if (!acc) throw new Error("no accessory registered: " + JSON.stringify({ calls: helper.calls, created: helpersCreated }));
+  return acc;
+}
+
+beforeEach(async () => {
+  vi.useFakeTimers({ now: Date.parse("2026-06-01T12:00:00.000Z") });
+  scratch = await makeScratchDir("platform");
+  // ensurePythonEnvironment creates this in production; the fake does not.
+  await mkdir(storagePaths(scratch.path).root, { recursive: true });
+  api = new FakeApi(scratch.path);
+  log = new RecordingLogger();
+  helper = new FakeHelper();
+  helpersCreated = 0;
+  ensureCalls = [];
+  ensureImpl = async () => ENV;
+  // The persisted LoginBudget does real file I/O, which fake timers cannot
+  // settle; the contract test uses the real one.
+  budget = { logins: 0, tryAcquire: async () => ({ allowed: true, attemptsInWindow: ++budget.logins }) };
+});
+
+afterEach(async () => {
+  await platform?.close();
+  vi.useRealTimers();
+  await scratch.cleanup();
+  const text = log.text();
+  for (const secret of [USER, PASS, ID, ID2]) expect(text).not.toContain(secret);
+  expect(api.unregistered).toEqual([]);
+  expect(helper.calls).not.toContain("set_locked");
+});
+
+describe("configuration", () => {
+  it("without credentials: one error, no environment, no helper; cached locks stay No Response", async () => {
+    const cached = new FakePlatformAccessory("Front", hap.uuid.generate(accessoryUuidSeed(ID)));
+    cached.context = { deviceId: ID, family: "encode", transportClass: "wifi", lastSeenAt: null };
+    makePlatform({ username: "", password: "" });
+    platform.configureAccessory(asPlatformAccessory(cached));
+    api.launch();
+    await settle();
+    expect(log.at("error")).toEqual([expect.stringMatching(/username or password is not set/)]);
+    expect(ensureCalls).toEqual([]);
+    expect(helpersCreated).toBe(0);
+    expect(await read(lockService(cached).getCharacteristic(C.LockCurrentState))).toEqual(NO_RESPONSE);
+  });
+
+  it("passes storage, plugin directory, pythonPath and the redactor to the environment", async () => {
+    makePlatform({ username: USER, password: PASS, pythonPath: "/opt/py/bin/python3.14" });
+    api.launch();
+    await settle();
+    expect(ensureCalls[0]).toMatchObject({ storagePath: scratch.path, pythonPath: "/opt/py/bin/python3.14", forceRebuild: false });
+    expect(ensureCalls[0]?.pluginDir).toMatch(/homebridge-schlage-cloud\/?$/);
+  });
+});
+
+describe("start-up and the read path", () => {
+  it("cached accessories start No Response, before and right after launch", async () => {
+    const cached = new FakePlatformAccessory("Front", hap.uuid.generate(accessoryUuidSeed(ID)));
+    cached.context = { deviceId: ID, family: "encode", transportClass: "wifi", lastSeenAt: Date.now() };
+    cached.addService(S.LockMechanism, "Front");
+    lockService(cached).getCharacteristic(C.LockCurrentState).updateValue(C.LockCurrentState.SECURED);
+    makePlatform();
+    platform.configureAccessory(asPlatformAccessory(cached));
+    const current = lockService(cached).getCharacteristic(C.LockCurrentState);
+    expect(await read(current)).toEqual(NO_RESPONSE);
+    expect(current.statusCode).toBe(hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+    expect(await read(lockService(cached).getCharacteristic(C.LockTargetState))).toEqual(NO_RESPONSE);
+  });
+
+  it("signs in, reads, registers the lock and shows state and battery", async () => {
+    const acc = await startedWithOneLock({ name: "Front Door", modelName: "BE000XX0 000", firmwareVersion: "10.00.00000001", batteryLevel: 77 });
+    expect(helper.calls).toEqual(["login", "list_locks"]);
+    expect(acc.UUID).toBe(hap.uuid.generate(accessoryUuidSeed(ID)));
+    expect(acc.displayName).toBe("Front Door");
+    expect(acc.category).toBe(hap.Categories.DOOR_LOCK);
+    expect(acc.context).toEqual({ deviceId: ID, family: "encode", transportClass: "wifi", lastSeenAt: Date.now() });
+    const info = acc.getService(S.AccessoryInformation);
+    expect(info?.getCharacteristic(C.Manufacturer).value).toBe("Schlage");
+    expect(info?.getCharacteristic(C.Model).value).toBe("BE000XX0 000");
+    expect(info?.getCharacteristic(C.SerialNumber).value).toBe(serialNumber(ID));
+    expect(info?.getCharacteristic(C.FirmwareRevision).value).toBe("10.00.00000001");
+    const lock = lockService(acc);
+    expect(await read(lock.getCharacteristic(C.LockCurrentState))).toEqual({ value: C.LockCurrentState.SECURED });
+    expect(await read(lock.getCharacteristic(C.LockTargetState))).toEqual({ value: C.LockTargetState.SECURED });
+    const battery = acc.getService(S.Battery);
+    expect(await read(battery!.getCharacteristic(C.BatteryLevel))).toEqual({ value: 77 });
+    expect(await read(battery!.getCharacteristic(C.StatusLowBattery))).toEqual({ value: C.StatusLowBattery.BATTERY_LEVEL_NORMAL });
+    expect(await read(battery!.getCharacteristic(C.ChargingState))).toEqual({ value: C.ChargingState.NOT_CHARGEABLE });
+    expect(log.at("info")).toEqual(expect.arrayContaining([
+      "Signed in to the Schlage cloud.",
+      `${logId(ID)} is "Front Door" in HomeKit.`,
+      `${logId(ID)}: available, SECURED (reported by the Schlage cloud; last action: thumbturn).`,
+    ]));
+  });
+
+  it("adds no battery service until a battery level is reported", async () => {
+    const acc = await startedWithOneLock({ batteryLevel: null, batteryLow: "unknown" });
+    expect(acc.getService(S.Battery)).toBeUndefined();
+  });
+
+  it("keeps the firmware unset when it is not in HomeKit's numeric form", async () => {
+    const acc = await startedWithOneLock({ firmwareVersion: "0.0.0-synthetic" });
+    expect(acc.getService(S.AccessoryInformation)?.getCharacteristic(C.FirmwareRevision).value).not.toBe("0.0.0-synthetic");
+  });
+
+  it("follows a state change on the next poll and logs it", async () => {
+    const acc = await startedWithOneLock();
+    helper.list = lockList({ lockState: "unlocked", lastActionKind: "keypad" });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await read(lockService(acc).getCharacteristic(C.LockCurrentState))).toEqual({ value: C.LockCurrentState.UNSECURED });
+    expect(lockService(acc).getCharacteristic(C.LockCurrentState).value).toBe(C.LockCurrentState.UNSECURED); // pushed
+    expect(log.at("info")).toContain(`${logId(ID)} now UNSECURED (reported by the Schlage cloud; last action: keypad).`);
+  });
+});
+
+describe("writes are refused (M4 is read-only)", () => {
+  it("refuses lock and unlock, logs at most every 10 minutes, and never calls set_locked", async () => {
+    const acc = await startedWithOneLock();
+    const target = lockService(acc).getCharacteristic(C.LockTargetState);
+    expect(await write(target, C.LockTargetState.UNSECURED)).toEqual({ status: hap.HAPStatus.NOT_ALLOWED_IN_CURRENT_STATE });
+    expect(await write(target, C.LockTargetState.SECURED)).toEqual({ status: hap.HAPStatus.NOT_ALLOWED_IN_CURRENT_STATE });
+    await settle();
+    expect(target.value).toBe(C.LockTargetState.SECURED);
+    const refusals = log.at("info").filter((m) => m.includes("read-only and refuses"));
+    expect(refusals).toEqual([`${logId(ID)}: HomeKit asked to unlock. This version is read-only and refuses lock and unlock requests.`]);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    await write(target, C.LockTargetState.UNSECURED);
+    expect(log.at("info").filter((m) => m.includes("read-only and refuses"))).toHaveLength(2);
+    expect(helper.calls.filter((m) => m !== "list_locks" && m !== "login")).toEqual([]);
+  });
+});
+
+describe("availability", () => {
+  it("goes No Response when the helper exits, and recovers with one more sign-in", async () => {
+    const acc = await startedWithOneLock();
+    const current = lockService(acc).getCharacteristic(C.LockCurrentState);
+    helper.crash();
+    await settle();
+    expect(await read(current)).toEqual(NO_RESPONSE);
+    expect(current.statusCode).toBe(hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE); // pushed
+    helper.start();
+    await settle();
+    expect(helper.calls.filter((m) => m === "login")).toHaveLength(2);
+    expect(await read(current)).toEqual({ value: C.LockCurrentState.SECURED });
+  });
+
+  it("goes No Response when reads fail for longer than the fetch-stale window", async () => {
+    const acc = await startedWithOneLock();
+    const current = lockService(acc).getCharacteristic(C.LockCurrentState);
+    helper.list = () => ({ fail: { kind: "network", subkind: null } });
+    await vi.advanceTimersByTimeAsync(119_000);
+    expect(await read(current)).toEqual({ value: C.LockCurrentState.SECURED });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await read(current)).toEqual(NO_RESPONSE);
+    expect(current.statusCode).toBe(hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+    expect(log.at("info")).toContain(`${logId(ID)}: No Response (fetch stale).`);
+  });
+
+  it("shows UNKNOWN once contact is stale, keeping the last known target", async () => {
+    const acc = await startedWithOneLock({ contactStaleAfterS: 300 });
+    const lock = lockService(acc);
+    // Every read now reports the same, ageing contact time.
+    const contact = isoAt(Date.now() - 60_000);
+    helper.list = () => {
+      const fetchSeq = helper.nextSeq();
+      return { locks: [snap({ deviceId: ID, lastContactAt: contact, contactStaleAfterS: 300, fetchSeq })], skipped: 0, fetchSeq };
+    };
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(await read(lock.getCharacteristic(C.LockCurrentState))).toEqual({ value: C.LockCurrentState.UNKNOWN });
+    expect(await read(lock.getCharacteristic(C.LockTargetState))).toEqual({ value: C.LockTargetState.SECURED });
+    expect(log.at("info")).toContain(`${logId(ID)} now UNKNOWN (contact stale) (reported by the Schlage cloud; last action: thumbturn).`);
+  });
+
+  it("a lock missing from the list is No Response at once, and is never unregistered", async () => {
+    helper.list = lockList({}, [ID, ID2]);
+    makePlatform();
+    api.launch();
+    await settle();
+    expect(api.registered).toHaveLength(2);
+    helper.list = lockList({}, [ID2]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    const a = api.registered.find((x) => x.UUID === hap.uuid.generate(accessoryUuidSeed(ID)))!;
+    expect(await read(lockService(a).getCharacteristic(C.LockCurrentState))).toEqual(NO_RESPONSE);
+    await vi.advanceTimersByTimeAsync(25 * 3_600_000);
+    expect(log.at("warn").some((m) => m.startsWith(`${logId(ID)} has not been listed`))).toBe(true);
+    expect(api.unregistered).toEqual([]);
+  });
+
+  it("an empty list keeps the accessory and lets it go No Response (C5)", async () => {
+    const acc = await startedWithOneLock();
+    helper.list = () => ({ locks: [], skipped: 0, fetchSeq: helper.nextSeq() });
+    await vi.advanceTimersByTimeAsync(121_000);
+    expect(await read(lockService(acc).getCharacteristic(C.LockCurrentState))).toEqual(NO_RESPONSE);
+  });
+});
+
+describe("sign-in failures", () => {
+  it("a rejected first sign-in latches, shuts the helper down, and shows No Response", async () => {
+    helper.loginReplies.push({ fail: { kind: "auth_rejected", subkind: null } });
+    makePlatform();
+    api.launch();
+    await settle();
+    expect(helper.shutdowns).toBe(1);
+    expect(log.at("error")).toEqual([expect.stringMatching(/Schlage rejected the sign-in/)]);
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(helper.calls).toEqual(["login"]);
+  });
+
+  it("a read rejected after success gets one re-login", async () => {
+    await startedWithOneLock();
+    const list = helper.list;
+    let once = true;
+    helper.list = () => {
+      if (once) {
+        once = false;
+        return { fail: { kind: "auth_rejected", subkind: null } };
+      }
+      return list();
+    };
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(helper.calls).toEqual(["login", "list_locks", "list_locks", "login", "list_locks"]);
+  });
+});
+
+describe("Python environment failures", () => {
+  it("retries a network failure at 1 minute, then starts", async () => {
+    let n = 0;
+    ensureImpl = async () => {
+      n += 1;
+      if (n === 1) throw new PythonEnvError("network");
+      return ENV;
+    };
+    helper.list = lockList();
+    makePlatform();
+    api.launch();
+    await settle();
+    expect(helpersCreated).toBe(0);
+    expect(log.at("warn")).toContain("Could not download the Python packages from PyPI (network error). Will retry. Next attempt in 1 min.");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(helpersCreated).toBe(1);
+  });
+
+  it("stops with one error on a failure that cannot be retried", async () => {
+    ensureImpl = async () => {
+      throw new PythonEnvError("no_interpreter");
+    };
+    makePlatform();
+    api.launch();
+    await settle();
+    expect(log.at("error")).toEqual([expect.stringMatching(/^No supported Python found/)]);
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(ensureCalls).toHaveLength(1);
+  });
+
+  it("an unhealthy helper triggers one rebuild; a second failure stops", async () => {
+    makePlatform();
+    api.launch();
+    await settle();
+    const first = helper;
+    helper.emit("unhealthy", { generation: helper.generation, reason: "hello_failed" });
+    await settle();
+    expect(ensureCalls.map((o) => o.forceRebuild)).toEqual([false, true]);
+    expect(helper).not.toBe(first);
+    first.emit("unhealthy", { generation: 1, reason: "late" }); // the replaced supervisor is ignored
+    await settle();
+    expect(ensureCalls).toHaveLength(2);
+    helper.emit("unhealthy", { generation: helper.generation, reason: "hello_failed" });
+    await settle();
+    expect(ensureCalls).toHaveLength(2);
+    expect(log.at("error")).toEqual([expect.stringMatching(/failed its start-up check again after a rebuild/)]);
+  });
+});
+
+describe("cached accessories this plugin cannot use", () => {
+  it("are left alone with one warning", async () => {
+    const odd = new FakePlatformAccessory("Odd", hap.uuid.generate("something-else"));
+    odd.context = { unexpected: true };
+    makePlatform();
+    platform.configureAccessory(asPlatformAccessory(odd));
+    expect(log.at("warn")).toEqual([expect.stringMatching(/no usable lock id/)]);
+    expect(odd.getService(S.LockMechanism)).toBeUndefined();
+  });
+});
+
+describe("shutdown", () => {
+  it("stops polling and shuts the helper down", async () => {
+    await startedWithOneLock();
+    api.emit("shutdown");
+    await settle();
+    expect(helper.shutdowns).toBeGreaterThanOrEqual(1);
+    const before = helper.calls.length;
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(helper.calls.length).toBe(before);
+  });
+});
+
+describe("plugin entry point", () => {
+  it("registers the SchlageCloud dynamic platform", async () => {
+    const { default: init } = await import("../src/index.js");
+    const calls: unknown[][] = [];
+    init({ registerPlatform: (...a: unknown[]) => calls.push(a) } as never);
+    expect(calls).toEqual([["SchlageCloud", SchlagePlatform]]);
+    platform = undefined as unknown as SchlagePlatform;
+  });
+});
+
+describe("battery service added later", () => {
+  it("is written to the accessory cache when it first appears", async () => {
+    const acc = await startedWithOneLock({ batteryLevel: null, batteryLow: "unknown" });
+    expect(acc.getService(S.Battery)).toBeUndefined();
+    helper.list = lockList({ batteryLevel: 64 });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(acc.getService(S.Battery)).toBeDefined();
+    expect(api.updated.some((batch) => batch.includes(acc))).toBe(true);
+    expect(await read(acc.getService(S.Battery)!.getCharacteristic(C.BatteryLevel))).toEqual({ value: 64 });
+  });
+});
