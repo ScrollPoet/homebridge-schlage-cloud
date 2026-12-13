@@ -1,10 +1,15 @@
 """Device-type classification and the pre-write command check.
 
 Every devicetypeId form documented by pyschlage 2026.11.2 (PROTOCOL.md,
-"Device type IDs") is classified explicitly. Decision D14: the command
-allowlist is not frozen until the M2b probe reports a real devicetypeId, so
-``COMMAND_ALLOWLIST`` is empty and no lock is command-eligible yet. Bluetooth
-forms are always refused, whatever the allowlist says.
+"Device type IDs") is classified explicitly. Decision D14 (frozen at M2b):
+``COMMAND_ALLOWLIST`` holds only ``be489wifi``, the one form observed on a
+real lock and personally tested. Bluetooth forms are always refused, whatever
+the allowlist says. An allowlisted type is still not commandable on its own:
+the pre-write check below needs a ``lastTalkedTime`` contact, and the backend
+refuses every write until commands are enabled.
+
+This module also derives each lock's contact-freshness threshold
+(``contact_stale_after_s``) from the check-in interval the lock reports.
 """
 
 from __future__ import annotations
@@ -45,7 +50,7 @@ class Transport(StrEnum):
 
 class CommandPolicy(StrEnum):
     ELIGIBLE = "eligible"  # allowlisted; per-request checks still apply
-    PENDING_D14 = "pending_d14"  # may become eligible when D14 is frozen
+    NOT_ALLOWLISTED = "not_allowlisted"  # documented, not in the D14 allowlist
     REFUSED = "refused"  # never: Bluetooth forms
     READ_ONLY = "read_only"  # never in this release
     NOT_A_LOCK = "not_a_lock"
@@ -88,9 +93,11 @@ _SUFFIX_TRANSPORT: dict[str, Transport] = {
     "": Transport.FAMILY_FORM,
 }
 
-# D14: frozen at M2b from the probe's real devicetypeId plus documented forms.
-# Empty until then, so no lock is command-eligible.
-COMMAND_ALLOWLIST: frozenset[str] = frozenset()
+# D14, frozen at M2b (2026-12-13): only the devicetypeId observed on a real
+# lock. Other wifi forms, the wb<n> and bare-prefix forms and the
+# experimental families stay out until someone supplies evidence from a real
+# lock; they classify as "not_allowlisted".
+COMMAND_ALLOWLIST: frozenset[str] = frozenset({"be489wifi"})
 
 
 @dataclass(frozen=True)
@@ -141,7 +148,7 @@ def classify_device_type(device_type: object) -> DeviceClass:
     elif normalized in COMMAND_ALLOWLIST:
         policy = CommandPolicy.ELIGIBLE
     else:
-        policy = CommandPolicy.PENDING_D14
+        policy = CommandPolicy.NOT_ALLOWLISTED
     return DeviceClass(raw, info.family, info.maturity, transport, policy, documented)
 
 
@@ -168,6 +175,30 @@ COMMAND_OPERATING_MODES = frozenset({"schlage", "not_reported"})
 # A contact time this far in the future is treated as clock skew, not as fresh.
 CONTACT_SKEW_SECONDS = 120.0
 
+# Contact freshness threshold (decision 2026-12-13, from the M2b soak). A Wi-Fi
+# lock checks in with the cloud on its own schedule, which it reports as
+# attributes.periodicDeepQueryTimeSetting. The soak observed a reported 60 and
+# one check-in gap of 3550 s, so the setting is read as minutes. The threshold
+# is two periods plus the skew allowance: one missed check-in is tolerated.
+# Without a usable setting the fixed fallback applies.
+DEFAULT_CONTACT_STALE_AFTER_S = 7200
+# Settings outside this range (minutes) are treated as not reported. The
+# bounds are a sanity check, not observed limits.
+DEEP_QUERY_MINUTES_MIN = 1
+DEEP_QUERY_MINUTES_MAX = 1440
+
+
+def contact_stale_after_s(deep_query_minutes: object) -> int:
+    """Seconds after which a lock's last contact counts as stale.
+
+    ``2 x periodicDeepQueryTimeSetting x 60 s + 120 s`` when the lock reports a
+    plausible whole number of minutes; otherwise 7200 s.
+    """
+    if (type(deep_query_minutes) is int
+            and DEEP_QUERY_MINUTES_MIN <= deep_query_minutes <= DEEP_QUERY_MINUTES_MAX):
+        return 2 * deep_query_minutes * 60 + int(CONTACT_SKEW_SECONDS)
+    return DEFAULT_CONTACT_STALE_AFTER_S
+
 
 def command_refusal(
     snapshot: dict[str, object],
@@ -175,13 +206,13 @@ def command_refusal(
     locked: bool,
     allow_unlock: bool,
     now: datetime,
-    contact_stale_after_s: float | None,
 ) -> RefusalReason | None:
     """Return why a write must be refused, or None if it may proceed.
 
     Runs in the command worker on a snapshot built from a fresh read,
-    immediately before the write. ``contact_stale_after_s`` is calibrated from
-    the M2b soak (Q7); until then it is None and every command is refused.
+    immediately before the write. The contact threshold is the snapshot's own
+    ``contactStaleAfterS`` (derived per lock by ``contact_stale_after_s``); a
+    snapshot without a usable threshold is refused.
     """
     if now.tzinfo is None:
         raise ValueError("now must be timezone-aware")
@@ -203,10 +234,11 @@ def command_refusal(
     contact = snapshot.get("lastContactAt")
     if snapshot.get("contactSource") != "lastTalkedTime" or not isinstance(contact, str):
         return RefusalReason.NO_CONTACT_TIME
-    if contact_stale_after_s is None:
+    threshold = snapshot.get("contactStaleAfterS")
+    if type(threshold) is not int or threshold <= 0:
         return RefusalReason.CONTACT_THRESHOLD_UNCALIBRATED
     contact_at = datetime.fromisoformat(contact)
     age = (now.astimezone(timezone.utc) - contact_at).total_seconds()
-    if age < -CONTACT_SKEW_SECONDS or age > contact_stale_after_s:
+    if age < -CONTACT_SKEW_SECONDS or age > threshold:
         return RefusalReason.CONTACT_STALE
     return None

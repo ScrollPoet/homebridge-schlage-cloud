@@ -166,7 +166,7 @@ def test_fake_snapshots_and_login_password_absent():
     assert login == {"id": "login", "ok": True, "result": {}}
     locks = listed["result"]["locks"]
     assert [(s["deviceType"], s["lockState"], s["transportClass"], s["commandPolicy"]) for s in locks] == [
-        ("be489wifi", "locked", "wifi", "pending_d14"), ("be489ble2", "unlocked", "ble", "refused")]
+        ("be489wifi", "locked", "wifi", "eligible"), ("be489ble2", "unlocked", "ble", "refused")]
     assert listed["result"]["fetchSeq"] == 1 and hello["result"]["loginCount"] == 1
     for planted in PLANTED:
         assert planted not in out and planted not in err
@@ -190,7 +190,7 @@ def test_fake_child_process_has_network_blocked():
 
 def test_fake_set_locked_during_slow_read_finishes_first(live):
     h = live(fake_cmd(specs=[{"raw_lock_state": 0}], read_delay_s=2.0,
-                      allowlist=["be489wifi"], contact_stale_after_s=300))
+                      allowlist=["be489wifi"]))
     h.send({"id": "read", "method": "list_locks"})
     time.sleep(0.2)
     t0 = time.monotonic()
@@ -213,7 +213,7 @@ def test_fake_hanging_read_does_not_block_hello(live):
 
 
 def test_fake_shutdown_within_3s_with_hung_worker(live):
-    h = live(fake_cmd(hang_read=True, hang_write=True, allowlist=["be489wifi"], contact_stale_after_s=300,
+    h = live(fake_cmd(hang_read=True, hang_write=True, allowlist=["be489wifi"],
                       specs=[{"raw_lock_state": 0}]))
     h.send({"id": "stuck-read", "method": "list_locks"})
     h.send({"id": "stuck-write", "method": "set_locked",

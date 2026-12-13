@@ -8,11 +8,12 @@ import io
 import json
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 
 import pyschlage
 import pytest
 from conftest import locked_pyschlage_version
-from fakes import PLANTED, PLANTED_EMAIL, PLANTED_PASSWORD, SYNTHETIC_DEVICE_ID, make_lock
+from fakes import PLANTED, PLANTED_EMAIL, PLANTED_PASSWORD, SYNTHETIC_DEVICE_ID, diagnostics, make_lock
 from pyschlage._version import __version__ as pyschlage_runtime_version
 from pyschlage.exceptions import NotAuthenticatedError, NotAuthorizedError
 
@@ -151,12 +152,17 @@ class Capture(io.TextIOBase):
 
 
 def test_service_with_real_backend_reads_and_refuses_every_command(recorder, monkeypatch):
-    assert policy.COMMAND_ALLOWLIST == frozenset()
+    # The M2b owner read, synthetically: allowlisted be489wifi, connected, no
+    # opMode, contact only from connectivityUpdated (no lastTalkedTime).
+    assert policy.COMMAND_ALLOWLIST == frozenset({"be489wifi"})
+    fresh = (datetime.now(timezone.utc) - timedelta(seconds=30)).isoformat()
+    recorder.locks = [make_lock(0, device_type="be489wifi", operating_mode=None,
+                                diagnostics=diagnostics(None, fresh, deep_query_minutes=60))]
     writes = []
     monkeypatch.setattr(backend_mod.PyschlageBackend, "write_locked",
                         lambda self, lock, locked: writes.append(locked))
     out, log = Capture(), Capture()
-    service = Service(load_backend(), out, log, contact_stale_after_s=300)
+    service = Service(load_backend(), out, log)
     requests = [
         {"id": 1, "method": "login", "params": {"username": PLANTED_EMAIL, "password": PLANTED_PASSWORD}},
         {"id": 2, "method": "list_locks"},
@@ -168,9 +174,11 @@ def test_service_with_real_backend_reads_and_refuses_every_command(recorder, mon
         out.wait(i)
     by_id = {line["id"]: line for line in out.lines}
     assert by_id[1] == {"id": 1, "ok": True, "result": {}}
-    assert by_id[2]["result"]["locks"][0]["commandPolicy"] == "pending_d14"
+    snap = by_id[2]["result"]["locks"][0]
+    assert (snap["commandPolicy"], snap["contactSource"], snap["contactStaleAfterS"]) == (
+        "eligible", "connectivityUpdated", 7320)
     for i in (3, 4):
-        assert (by_id[i]["result"]["outcome"], by_id[i]["result"]["reason"]) == ("refused", "not_allowlisted")
+        assert (by_id[i]["result"]["outcome"], by_id[i]["result"]["reason"]) == ("refused", "no_contact_time")
     assert writes == []
     time.sleep(0.05)
     for planted in PLANTED:

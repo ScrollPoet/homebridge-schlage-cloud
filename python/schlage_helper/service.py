@@ -97,14 +97,12 @@ class Service:
         out: IO[str],
         log: IO[str],
         *,
-        contact_stale_after_s: float | None = None,
         clock: Callable[[], datetime] = utc_now,
     ) -> None:
         self._backend = backend
         self._out = LineWriter(out)
         self._log_out = LineWriter(log)
         self._redactor = Redactor()
-        self._contact_stale_after_s = contact_stale_after_s
         self._clock = clock
         self._seq = 0
         self._seq_mu = threading.Lock()
@@ -262,8 +260,7 @@ class Service:
             if target is None:
                 return encode_ok(req.id, {"outcome": OUTCOME_REFUSED, "reason": REFUSED_MISSING, "fetchSeq": seq})
             snapshot = build_snapshot(target, fetched_at=fetched_at, fetch_seq=seq)
-            reason = command_refusal(snapshot, locked=locked, allow_unlock=allow_unlock,
-                                     now=self._clock(), contact_stale_after_s=self._contact_stale_after_s)
+            reason = command_refusal(snapshot, locked=locked, allow_unlock=allow_unlock, now=self._clock())
         except Exception as exc:  # noqa: BLE001 - nothing was written
             return self._fail(req, classify(exc, Phase.COMMAND), writeAttempted=False)
 

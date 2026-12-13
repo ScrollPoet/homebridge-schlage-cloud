@@ -119,11 +119,14 @@ class FakeLock:
         return dict(self.diagnostics)
 
 
-def diagnostics(last_talked: Any = None, connectivity_updated: Any = None) -> dict[str, Any]:
+def diagnostics(last_talked: Any = None, connectivity_updated: Any = None,
+                deep_query_minutes: Any = None) -> dict[str, Any]:
     """A diagnostics dict shaped like pyschlage's redacted output."""
     attributes: dict[str, Any] = {"macAddress": "<REDACTED>", "CAT": "<REDACTED>"}
     if last_talked is not None:
         attributes["lastTalkedTime"] = last_talked
+    if deep_query_minutes is not None:
+        attributes["periodicDeepQueryTimeSetting"] = deep_query_minutes
     diag: dict[str, Any] = {"attributes": attributes, "CAT": "<REDACTED>"}
     if connectivity_updated is not None:
         diag["connectivityUpdated"] = connectivity_updated
@@ -306,7 +309,8 @@ class FakeBackend:
             for spec in self.specs:
                 values = dict(spec)
                 raw = values.pop("raw_lock_state", 1)
-                values.setdefault("diagnostics", diagnostics(talked))
+                deep_query = values.pop("deep_query_minutes", None)
+                values.setdefault("diagnostics", diagnostics(talked, deep_query_minutes=deep_query))
                 locks.append(make_lock(raw, **values))
         self._record("fetch_returned")
         return locks

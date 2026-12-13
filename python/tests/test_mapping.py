@@ -176,6 +176,29 @@ def test_contact_none_when_diagnostics_fail():
     assert PLANTED[0] not in json.dumps(s)
 
 
+@pytest.mark.parametrize(("minutes", "expected"), [
+    (60, 7320), (15, 1920), (None, 7200), ("<REDACTED>", 7200), (0, 7200), (True, 7200),
+])
+def test_contact_threshold_comes_from_the_locks_deep_query_setting(minutes, expected):
+    diag = diagnostics(None, "2026-12-12T19:00:00Z", deep_query_minutes=minutes)
+    assert snapshot(make_lock(diagnostics=diag))["contactStaleAfterS"] == expected
+
+
+def test_contact_threshold_falls_back_when_diagnostics_fail():
+    s = snapshot(make_lock(diagnostics_error=RuntimeError(PLANTED[0])))
+    assert s["contactStaleAfterS"] == 7200
+
+
+def test_diagnostics_are_read_once_per_snapshot():
+    lock = make_lock(diagnostics=diagnostics("2026-12-12T20:00:00Z", deep_query_minutes=60))
+    calls = []
+    original = lock.get_diagnostics
+    lock.get_diagnostics = lambda: calls.append(1) or original()
+    s = snapshot(lock)
+    assert len(calls) == 1
+    assert (s["contactSource"], s["contactStaleAfterS"]) == ("lastTalkedTime", 7320)
+
+
 def test_snapshot_has_exactly_the_documented_fields():
     s = snapshot(make_lock())
     assert tuple(s) == SNAPSHOT_FIELDS

@@ -7,6 +7,8 @@ import json
 import threading
 import time
 
+from datetime import datetime, timedelta, timezone
+
 import pytest
 from fakes import PLANTED, PLANTED_PASSWORD, SYNTHETIC_DEVICE_ID, FakeBackend, UnknownError
 
@@ -60,7 +62,8 @@ def send(service, obj) -> bool:
 
 @pytest.fixture
 def eligible(monkeypatch):
-    """Allowlist the synthetic lock's type so set_locked can reach the write."""
+    """Pin the allowlist to the synthetic lock's type, so these tests do not
+    depend on the frozen D14 value."""
     monkeypatch.setattr(policy, "COMMAND_ALLOWLIST", frozenset({"be489wifi"}))
 
 
@@ -90,7 +93,7 @@ def test_list_locks_snapshots_and_sequential_fetch_seq():
 
 def test_set_locked_during_slow_read_finishes_first(eligible):
     backend = FakeBackend([{"raw_lock_state": 0}], read_delay_s=2.0)
-    service, out, _ = make_service(backend, contact_stale_after_s=300)
+    service, out, _ = make_service(backend)
     t0 = time.monotonic()
     send(service, {"id": "read", "method": "list_locks"})
     time.sleep(0.1)
@@ -108,7 +111,7 @@ def test_set_locked_during_slow_read_finishes_first(eligible):
 
 def test_fetch_seq_is_strictly_increasing_in_fetch_order(eligible):
     backend = FakeBackend([{}], read_delay_s=0.02)
-    service, out, _ = make_service(backend, contact_stale_after_s=300)
+    service, out, _ = make_service(backend)
     n = 0
     for round_ in range(15):
         send(service, {"id": f"r{round_}", "method": "list_locks"})
@@ -127,7 +130,7 @@ def test_fetch_seq_is_strictly_increasing_in_fetch_order(eligible):
 
 def test_hanging_read_does_not_block_hello_or_commands(eligible):
     backend = FakeBackend([{"raw_lock_state": 0}], hang_read=True)
-    service, out, _ = make_service(backend, contact_stale_after_s=300)
+    service, out, _ = make_service(backend)
     send(service, {"id": "stuck", "method": "list_locks"})
     time.sleep(0.1)
     t0 = time.monotonic()
@@ -161,33 +164,60 @@ def outcome(service, out, params, request_id="x"):
     return out.by_id(request_id)
 
 
-def test_refused_while_allowlist_is_empty():
-    service, out, _ = make_service(FakeBackend([{"raw_lock_state": 0}]), contact_stale_after_s=300)
+def test_refused_when_type_not_allowlisted():
+    # be489wb is documented but not in the frozen D14 allowlist.
+    service, out, _ = make_service(FakeBackend([{"raw_lock_state": 0, "device_type": "be489wb"}]))
     r = outcome(service, out, SET_LOCK)["result"]
     assert (r["outcome"], r["reason"]) == ("refused", "not_allowlisted")
 
 
-def test_refused_when_threshold_uncalibrated(eligible):
-    service, out, _ = make_service(FakeBackend([{"raw_lock_state": 0}]))
+def later(seconds):
+    """A service clock running ``seconds`` ahead of FakeBackend's contact time."""
+    return lambda: datetime.now(timezone.utc) + timedelta(seconds=seconds)
+
+
+@pytest.mark.parametrize(("deep_query_minutes", "ahead_s", "expected"), [
+    (1, 200, "accepted"),      # threshold 2 x 1 x 60 + 120 = 240 s
+    (1, 300, "refused"),
+    (60, 7000, "accepted"),    # threshold 7320 s
+    (60, 7500, "refused"),
+    (None, 7000, "accepted"),  # not reported: fallback 7200 s
+    (None, 7300, "refused"),
+])
+def test_contact_threshold_is_derived_per_lock(eligible, deep_query_minutes, ahead_s, expected):
+    backend = FakeBackend([{"raw_lock_state": 0, "deep_query_minutes": deep_query_minutes}])
+    service, out, _ = make_service(backend, clock=later(ahead_s))
     r = outcome(service, out, SET_LOCK)["result"]
-    assert (r["outcome"], r["reason"]) == ("refused", "contact_threshold_uncalibrated")
+    assert r["outcome"] == expected
+    if expected == "refused":
+        assert r["reason"] == "contact_stale" and backend.writes == []
+
+
+def test_list_locks_reports_each_locks_own_threshold():
+    backend = FakeBackend([{"device_id": "00000000-0000-4000-8000-00000000a001", "deep_query_minutes": 60},
+                           {"device_id": "00000000-0000-4000-8000-00000000a002", "deep_query_minutes": 15},
+                           {"device_id": "00000000-0000-4000-8000-00000000a003"}])
+    service, out, _ = make_service(backend)
+    send(service, {"id": 1, "method": "list_locks"})
+    locks = out.wait(1)[0]["result"]["locks"]
+    assert [s["contactStaleAfterS"] for s in locks] == [7320, 1920, 7200]
 
 
 def test_refused_when_missing_from_list(eligible):
-    service, out, _ = make_service(contact_stale_after_s=300)
+    service, out, _ = make_service()
     r = outcome(service, out, {**SET_LOCK, "deviceId": "not-there"})["result"]
     assert (r["outcome"], r["reason"]) == ("refused", "missing_from_list")
 
 
 def test_unlock_refused_without_allow_unlock(eligible):
-    service, out, _ = make_service(contact_stale_after_s=300)
+    service, out, _ = make_service()
     r = outcome(service, out, {**SET_UNLOCK, "allowUnlock": False})["result"]
     assert (r["outcome"], r["reason"]) == ("refused", "unlock_not_allowed")
 
 
 def test_already_in_target_sends_no_write(eligible):
     backend = FakeBackend([{"raw_lock_state": 1}])
-    service, out, _ = make_service(backend, contact_stale_after_s=300)
+    service, out, _ = make_service(backend)
     r = outcome(service, out, SET_LOCK)["result"]
     assert r["outcome"] == "already" and r["snapshot"]["lockState"] == "locked"
     assert backend.writes == []
@@ -195,7 +225,7 @@ def test_already_in_target_sends_no_write(eligible):
 
 def test_accepted_reports_pre_state_and_ignores_write_echo(eligible):
     backend = FakeBackend([{"raw_lock_state": 1}])
-    service, out, _ = make_service(backend, contact_stale_after_s=300)
+    service, out, _ = make_service(backend)
     r = outcome(service, out, SET_UNLOCK)["result"]
     assert r["outcome"] == "accepted"
     assert r["preSnapshot"]["lockState"] == "locked"  # taken before the write; echo ignored
@@ -205,7 +235,7 @@ def test_accepted_reports_pre_state_and_ignores_write_echo(eligible):
 
 def test_write_error_says_write_attempted(eligible):
     backend = FakeBackend([{"raw_lock_state": 0}], write_error=UnknownError("x", status_code=503))
-    service, out, _ = make_service(backend, contact_stale_after_s=300)
+    service, out, _ = make_service(backend)
     resp = outcome(service, out, SET_LOCK)
     assert resp["ok"] is False and resp["writeAttempted"] is True
     assert (resp["error"]["kind"], resp["error"]["httpStatus"]) == ("cloud", 503)
@@ -213,7 +243,7 @@ def test_write_error_says_write_attempted(eligible):
 
 def test_fetch_error_says_no_write_attempted(eligible):
     backend = FakeBackend(fetch_error=UnknownError("x", status_code=401))
-    service, out, _ = make_service(backend, contact_stale_after_s=300)
+    service, out, _ = make_service(backend)
     resp = outcome(service, out, SET_LOCK)
     assert resp["ok"] is False and resp["writeAttempted"] is False
     assert resp["error"]["kind"] == "session_expired"
@@ -261,7 +291,7 @@ def test_shutdown_answers_and_stops():
 
 
 def test_logs_are_redacted_json_lines(eligible):
-    service, out, log = make_service(contact_stale_after_s=300)
+    service, out, log = make_service()
     send(service, {"id": 1, "method": "list_locks"})
     out.wait(1)
     outcome(service, out, {**SET_UNLOCK, "allowUnlock": False}, request_id=2)

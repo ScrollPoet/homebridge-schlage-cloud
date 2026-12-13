@@ -16,7 +16,7 @@ The Node plugin and the Python helper talk over the helper's standard streams.
 
 Otherwise `hello` reports `"unavailable"` and every cloud method answers `backend_unavailable`.
 
-**Commands are disabled in the backend until milestone M5a.** The device-type allowlist is also empty, so every `set_locked` is refused before any write.
+**Commands are disabled in the backend until milestone M5a.** The device-type allowlist was frozen at M2b to `be489wifi` only. A lock of that type still passes the pre-write check only if it reports `lastTalkedTime`, and even then the backend refuses the write.
 
 Tests drive the runtime with a synthetic backend. Separate tests check error classification against the real exception classes, with the network blocked.
 
@@ -140,7 +140,7 @@ Each snapshot is built from a pyschlage `Lock` object and its allowlisted `get_d
 | `family` | `encode` `encode_plus` `encode_lever` `arrive` `sense_pro` `selene` `sense` `adapter` `unknown` | device-type policy |
 | `maturity` | `standard` `experimental` `read_only` `unsupported` | device-type policy |
 | `transportClass` | `wifi` `ble` `generation_form` `family_form` `sense_bridge` `adapter` `unknown` | device-type policy |
-| `commandPolicy` | `eligible` `pending_d14` `refused` `read_only` `not_a_lock` | device-type policy |
+| `commandPolicy` | `eligible` `not_allowlisted` `refused` `read_only` `not_a_lock` | device-type policy |
 | `documentedType` | bool | whether the devicetypeId is in pyschlage's documented list |
 | `connected` | bool | `Lock.connected is True` |
 | `lockState` | `locked` `unlocked` `jammed` `unknown` | `Lock.is_locked`, `Lock.is_jammed` |
@@ -152,6 +152,7 @@ Each snapshot is built from a pyschlage `Lock` object and its allowlisted `get_d
 | `lastActionKind` | `thumbturn` `keypad` `remote` `nfc` `one_touch` `unknown` | `Lock.lock_state_metadata.action_type` only; never the actor's name or UUID |
 | `lastContactAt` | UTC ISO 8601 ending `Z`, microseconds, or `null` | diagnostics `attributes.lastTalkedTime`, else `connectivityUpdated` |
 | `contactSource` | `lastTalkedTime` `connectivityUpdated` `none` | which source produced `lastContactAt` |
+| `contactStaleAfterS` | int seconds | this lock's contact-freshness threshold (see "Contact threshold") |
 | `fetchedAt` | UTC ISO 8601 | when the cloud read returned (helper clock) |
 | `fetchSeq` | int | the read's sequence number (see Runtime) |
 
@@ -183,6 +184,10 @@ Any other pair maps to `jammed` if `is_jammed is True`, otherwise to `unknown`.
 - Timestamps are ISO 8601. A value without a UTC offset is **assumed to be UTC**. That's an inference; the M2b probe prints `now − lastTalkedTime` to check it.
 - Unparseable values, pyschlage's `<REDACTED>` placeholder, and strings over 64 characters all become `null`.
 
+**Contact threshold.** A Wi-Fi lock checks in with the cloud on its own schedule and reports the interval as diagnostics `attributes.periodicDeepQueryTimeSetting`, read as minutes (a lock reporting 60 was seen to check in about every 59 minutes). `contactStaleAfterS` is `2 × setting × 60 + 120`: two check-in periods plus the 120 s skew allowance, so one missed check-in is tolerated. If the setting is missing, not an integer, or outside 1–1440, the threshold is 7200 s. Node uses the same value for contact freshness, and the pre-write check uses it too.
+
+A one-hour heartbeat only shows that a lock is still in contact. It cannot confirm that a command landed.
+
 **Fields never read:** MAC address, serial number, users, access codes, `CAT`/`SAT`, and the actor's UUID and code name. Tests plant synthetic secrets in those attributes and assert that none of them reach the snapshot.
 
 ## Device-type policy
@@ -192,9 +197,10 @@ There are 44 documented devicetypeIds. Each is classified explicitly, and the fu
 | Form | Example | `transportClass` | `commandPolicy` today |
 | --- | --- | --- | --- |
 | `…ble`, `…ble2`, `…ble3` | `be489ble2` | `ble` | `refused` (always, even if allowlisted) |
-| `…wifi`, `…wifi2`, `…wifi3` | `be489wifi` | `wifi` | `pending_d14` |
-| `…wb`, `…wb2`, `…wb3` | `be489wb2` | `generation_form` | `pending_d14` |
-| Bare family prefix | `be489` | `family_form` | `pending_d14` |
+| `be489wifi` | `be489wifi` | `wifi` | `eligible` (the only allowlisted form) |
+| Other `…wifi`, `…wifi2`, `…wifi3` | `be499wifi` | `wifi` | `not_allowlisted` |
+| `…wb`, `…wb2`, `…wb3` | `be489wb2` | `generation_form` | `not_allowlisted` |
+| Bare family prefix | `be489` | `family_form` | `not_allowlisted` |
 | `be479` (Sense via BR400) | `be479` | `sense_bridge` | `read_only` |
 | `br400` (adapter) | `br400` | `adapter` | `not_a_lock` |
 | Known prefix, undocumented suffix | `be459wifi2`, `be489wifi4` | per suffix, or `unknown` | `read_only` (`refused` if BLE) |
@@ -205,7 +211,7 @@ There are 44 documented devicetypeIds. Each is classified explicitly, and the fu
 - Experimental: Arrive (`be459`), Sense Pro (`be889`) and the four Selene prefixes. Selene availability is unknown.
 - Read-only: Sense (`be479`).
 
-**D14.** `COMMAND_ALLOWLIST` is empty until the M2b probe reports a real devicetypeId. `pending_d14` means "not eligible yet". Matching ignores case and surrounding whitespace.
+**D14 (frozen at M2b).** `COMMAND_ALLOWLIST` is `{"be489wifi"}`: the only devicetypeId confirmed on a real lock so far. Other forms are added only with evidence from a real lock: the other Wi-Fi forms, the `wb<n>` and bare-prefix forms, and the experimental families. `not_allowlisted` means documented but not in the allowlist. Bluetooth forms are refused even if allowlisted. Matching ignores case and surrounding whitespace.
 
 ### Pre-write check (`set_locked` refusal reasons)
 
@@ -217,12 +223,12 @@ The command worker runs these checks in this order on a snapshot from a fresh re
 | 1 | `ble_transport` | `commandPolicy` is `refused` |
 | 2 | `not_a_lock` | `commandPolicy` is `not_a_lock` |
 | 3 | `read_only_type` | `commandPolicy` is `read_only` |
-| 4 | `not_allowlisted` | `commandPolicy` is anything but `eligible` (today: all `pending_d14`) |
+| 4 | `not_allowlisted` | `commandPolicy` is anything but `eligible` (every documented form except `be489wifi`) |
 | 5 | `unlock_not_allowed` | unlock requested with `allowUnlock: false` |
 | 6 | `disconnected` | `connected` is not `true` |
 | 7 | `operating_mode` | mode is not `schlage` or `not_reported` (HomeKit modes and unrecognised modes are refused) |
-| 8 | `no_contact_time` | `contactSource` is not `lastTalkedTime` (confirmation needs it) |
-| 9 | `contact_threshold_uncalibrated` | no contact threshold yet (calibrated from the M2b soak, Q7) |
+| 8 | `no_contact_time` | `contactSource` is not `lastTalkedTime` (confirmation needs it). A lock reporting only `connectivityUpdated` stops here until a confirmation signal is chosen and proven. |
+| 9 | `contact_threshold_uncalibrated` | the snapshot's `contactStaleAfterS` is not a positive integer (defensive; the mapper always sets one) |
 | 10 | `contact_stale` | contact older than the threshold, or more than 120 s in the future (clock skew) |
 
 ## Log identifiers

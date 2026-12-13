@@ -27,10 +27,9 @@ def protect_stdout() -> IO[str]:
     return os.fdopen(protocol_fd, "w", encoding="ascii", newline="\n")
 
 
-def main(backend: Backend | None = None, *, contact_stale_after_s: float | None = None) -> None:
+def main(backend: Backend | None = None) -> None:
     protocol = protect_stdout()
-    service = Service(backend or load_backend(), protocol, sys.stderr,
-                      contact_stale_after_s=contact_stale_after_s)
+    service = Service(backend or load_backend(), protocol, sys.stderr)
     code = service.run(sys.stdin.buffer)
     try:
         protocol.flush()

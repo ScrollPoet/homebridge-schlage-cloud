@@ -2,8 +2,9 @@
 
 Input is a Lock-like object: anything exposing the pyschlage 2026.11.2
 ``Lock`` attributes read below plus ``get_diagnostics()``. Raw device JSON is
-never read here. ``lastTalkedTime`` and ``connectivityUpdated`` come only from
-``get_diagnostics()``, which pyschlage itself redacts to an allowlist.
+never read here. ``lastTalkedTime``, ``connectivityUpdated`` and
+``periodicDeepQueryTimeSetting`` come only from ``get_diagnostics()``, which
+pyschlage itself redacts to an allowlist.
 
 The snapshot carries exactly ``SNAPSHOT_FIELDS``. Fields pyschlage exposes
 but the plugin does not need (MAC address, serial number, users, access
@@ -15,7 +16,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-from .policy import classify_device_type
+from .policy import classify_device_type, contact_stale_after_s
 
 SNAPSHOT_FIELDS = (
     "deviceId",
@@ -37,6 +38,7 @@ SNAPSHOT_FIELDS = (
     "lastActionKind",
     "lastContactAt",
     "contactSource",
+    "contactStaleAfterS",
     "fetchedAt",
     "fetchSeq",
 )
@@ -136,7 +138,10 @@ def _diagnostics(lock: object) -> dict[str, Any]:
 
 def contact(lock: object) -> tuple[str | None, str]:
     """Return (lastContactAt, contactSource) from the lock's diagnostics."""
-    diag = _diagnostics(lock)
+    return _contact(_diagnostics(lock))
+
+
+def _contact(diag: dict[str, Any]) -> tuple[str | None, str]:
     attributes = diag.get("attributes")
     talked = attributes.get("lastTalkedTime") if isinstance(attributes, dict) else None
     normalized = normalize_timestamp(talked)
@@ -146,6 +151,15 @@ def contact(lock: object) -> tuple[str | None, str]:
     if normalized is not None:
         return normalized, "connectivityUpdated"
     return None, "none"
+
+
+def deep_query_minutes(diag: dict[str, Any]) -> object:
+    """The lock's reported check-in interval (periodicDeepQueryTimeSetting).
+
+    Returned as found; ``policy.contact_stale_after_s`` validates it.
+    """
+    attributes = diag.get("attributes")
+    return attributes.get("periodicDeepQueryTimeSetting") if isinstance(attributes, dict) else None
 
 
 def _text(value: object, limit: int = 200) -> str:
@@ -158,7 +172,8 @@ def build_snapshot(lock: object, *, fetched_at: str, fetch_seq: int) -> dict[str
         raise MappingError("missing device id")
     device_type = _text(getattr(lock, "device_type", None), 64)
     device_class = classify_device_type(device_type)
-    last_contact_at, contact_source = contact(lock)
+    diag = _diagnostics(lock)
+    last_contact_at, contact_source = _contact(diag)
     battery_low = _enum_value(getattr(lock, "battery_low_state", None), BATTERY_LOW_STATES)
     if battery_low == NOT_REPORTED:
         battery_low = "unknown"
@@ -183,6 +198,7 @@ def build_snapshot(lock: object, *, fetched_at: str, fetch_seq: int) -> dict[str
         "lastActionKind": action_kind(getattr(lock, "lock_state_metadata", None)),
         "lastContactAt": last_contact_at,
         "contactSource": contact_source,
+        "contactStaleAfterS": contact_stale_after_s(deep_query_minutes(diag)),
         "fetchedAt": fetched_at,
         "fetchSeq": fetch_seq,
     }

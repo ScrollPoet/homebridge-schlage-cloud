@@ -11,6 +11,7 @@ from schlage_helper.policy import (
     RefusalReason,
     classify_device_type,
     command_refusal,
+    contact_stale_after_s,
     documented_device_types,
 )
 
@@ -20,52 +21,52 @@ from schlage_helper.policy import (
 # id: (family, maturity, transportClass, commandPolicy)
 EXPECTED: dict[str, tuple[str, str, str, str]] = {
     # Encode (BE489): three generations
-    "be489":      ("encode", "standard", "family_form", "pending_d14"),
+    "be489":      ("encode", "standard", "family_form", "not_allowlisted"),
     "be489ble":   ("encode", "standard", "ble", "refused"),
     "be489ble2":  ("encode", "standard", "ble", "refused"),
     "be489ble3":  ("encode", "standard", "ble", "refused"),
-    "be489wb":    ("encode", "standard", "generation_form", "pending_d14"),
-    "be489wb2":   ("encode", "standard", "generation_form", "pending_d14"),
-    "be489wb3":   ("encode", "standard", "generation_form", "pending_d14"),
-    "be489wifi":  ("encode", "standard", "wifi", "pending_d14"),
-    "be489wifi2": ("encode", "standard", "wifi", "pending_d14"),
-    "be489wifi3": ("encode", "standard", "wifi", "pending_d14"),
+    "be489wb":    ("encode", "standard", "generation_form", "not_allowlisted"),
+    "be489wb2":   ("encode", "standard", "generation_form", "not_allowlisted"),
+    "be489wb3":   ("encode", "standard", "generation_form", "not_allowlisted"),
+    "be489wifi":  ("encode", "standard", "wifi", "eligible"),
+    "be489wifi2": ("encode", "standard", "wifi", "not_allowlisted"),
+    "be489wifi3": ("encode", "standard", "wifi", "not_allowlisted"),
     # Encode Plus (BE499): two generations
-    "be499":      ("encode_plus", "standard", "family_form", "pending_d14"),
+    "be499":      ("encode_plus", "standard", "family_form", "not_allowlisted"),
     "be499ble":   ("encode_plus", "standard", "ble", "refused"),
     "be499ble2":  ("encode_plus", "standard", "ble", "refused"),
-    "be499wb":    ("encode_plus", "standard", "generation_form", "pending_d14"),
-    "be499wb2":   ("encode_plus", "standard", "generation_form", "pending_d14"),
-    "be499wifi":  ("encode_plus", "standard", "wifi", "pending_d14"),
-    "be499wifi2": ("encode_plus", "standard", "wifi", "pending_d14"),
+    "be499wb":    ("encode_plus", "standard", "generation_form", "not_allowlisted"),
+    "be499wb2":   ("encode_plus", "standard", "generation_form", "not_allowlisted"),
+    "be499wifi":  ("encode_plus", "standard", "wifi", "not_allowlisted"),
+    "be499wifi2": ("encode_plus", "standard", "wifi", "not_allowlisted"),
     # Encode Lever (FE789): two generations
-    "fe789":      ("encode_lever", "standard", "family_form", "pending_d14"),
+    "fe789":      ("encode_lever", "standard", "family_form", "not_allowlisted"),
     "fe789ble":   ("encode_lever", "standard", "ble", "refused"),
     "fe789ble2":  ("encode_lever", "standard", "ble", "refused"),
-    "fe789wb":    ("encode_lever", "standard", "generation_form", "pending_d14"),
-    "fe789wb2":   ("encode_lever", "standard", "generation_form", "pending_d14"),
-    "fe789wifi":  ("encode_lever", "standard", "wifi", "pending_d14"),
-    "fe789wifi2": ("encode_lever", "standard", "wifi", "pending_d14"),
+    "fe789wb":    ("encode_lever", "standard", "generation_form", "not_allowlisted"),
+    "fe789wb2":   ("encode_lever", "standard", "generation_form", "not_allowlisted"),
+    "fe789wifi":  ("encode_lever", "standard", "wifi", "not_allowlisted"),
+    "fe789wifi2": ("encode_lever", "standard", "wifi", "not_allowlisted"),
     # Arrive (BE459), Sense Pro (BE889): experimental
-    "be459":      ("arrive", "experimental", "family_form", "pending_d14"),
+    "be459":      ("arrive", "experimental", "family_form", "not_allowlisted"),
     "be459ble":   ("arrive", "experimental", "ble", "refused"),
-    "be459wifi":  ("arrive", "experimental", "wifi", "pending_d14"),
-    "be889":      ("sense_pro", "experimental", "family_form", "pending_d14"),
+    "be459wifi":  ("arrive", "experimental", "wifi", "not_allowlisted"),
+    "be889":      ("sense_pro", "experimental", "family_form", "not_allowlisted"),
     "be889ble":   ("sense_pro", "experimental", "ble", "refused"),
-    "be889wifi":  ("sense_pro", "experimental", "wifi", "pending_d14"),
+    "be889wifi":  ("sense_pro", "experimental", "wifi", "not_allowlisted"),
     # Selene (four brands/variants): experimental
-    "gselent":     ("selene", "experimental", "family_form", "pending_d14"),
+    "gselent":     ("selene", "experimental", "family_form", "not_allowlisted"),
     "gselentble":  ("selene", "experimental", "ble", "refused"),
-    "gselentwifi": ("selene", "experimental", "wifi", "pending_d14"),
-    "gselsec":     ("selene", "experimental", "family_form", "pending_d14"),
+    "gselentwifi": ("selene", "experimental", "wifi", "not_allowlisted"),
+    "gselsec":     ("selene", "experimental", "family_form", "not_allowlisted"),
     "gselsecble":  ("selene", "experimental", "ble", "refused"),
-    "gselsecwifi": ("selene", "experimental", "wifi", "pending_d14"),
-    "sselent":     ("selene", "experimental", "family_form", "pending_d14"),
+    "gselsecwifi": ("selene", "experimental", "wifi", "not_allowlisted"),
+    "sselent":     ("selene", "experimental", "family_form", "not_allowlisted"),
     "sselentble":  ("selene", "experimental", "ble", "refused"),
-    "sselentwifi": ("selene", "experimental", "wifi", "pending_d14"),
-    "sselsec":     ("selene", "experimental", "family_form", "pending_d14"),
+    "sselentwifi": ("selene", "experimental", "wifi", "not_allowlisted"),
+    "sselsec":     ("selene", "experimental", "family_form", "not_allowlisted"),
     "sselsecble":  ("selene", "experimental", "ble", "refused"),
-    "sselsecwifi": ("selene", "experimental", "wifi", "pending_d14"),
+    "sselsecwifi": ("selene", "experimental", "wifi", "not_allowlisted"),
     # Sense (BE479) via the BR400 adapter, and the adapter itself
     "be479":      ("sense", "read_only", "sense_bridge", "read_only"),
     "br400":      ("adapter", "unsupported", "adapter", "not_a_lock"),
@@ -112,13 +113,30 @@ def test_non_string_device_type_is_unknown(value):
 
 def test_case_and_whitespace_are_normalized_for_matching():
     c = classify_device_type(" BE489WIFI ")
-    assert (c.family, c.transport, c.command_policy, c.documented) == ("encode", "wifi", "pending_d14", True)
+    assert (c.family, c.transport, c.command_policy, c.documented) == ("encode", "wifi", "eligible", True)
 
 
-def test_allowlist_is_empty_until_d14():
-    assert COMMAND_ALLOWLIST == frozenset()
-    assert not any(classify_device_type(t).command_policy == CommandPolicy.ELIGIBLE
-                   for t in documented_device_types())
+def test_allowlist_is_frozen_to_the_observed_type():
+    # D14, frozen at M2b: only the devicetypeId seen on a real lock.
+    assert COMMAND_ALLOWLIST == frozenset({"be489wifi"})
+    eligible = {t for t in documented_device_types()
+                if classify_device_type(t).command_policy == CommandPolicy.ELIGIBLE}
+    assert eligible == {"be489wifi"}
+
+
+@pytest.mark.parametrize("device_type", [
+    "be489wifi2", "be489wifi3", "be489wb", "be489wb2", "be489wb3", "be489",
+    "be499wifi", "be499wb", "be499", "fe789wifi", "fe789wb", "fe789",
+    "be459wifi", "be889wifi", "gselentwifi", "sselsecwifi",
+])
+def test_other_wifi_wb_bare_and_experimental_forms_stay_unallowlisted(device_type):
+    assert classify_device_type(device_type).command_policy == CommandPolicy.NOT_ALLOWLISTED
+
+
+def test_every_allowlisted_type_is_documented_and_not_bluetooth():
+    for device_type in COMMAND_ALLOWLIST:
+        c = classify_device_type(device_type)
+        assert c.documented and c.transport == "wifi" and c.maturity == "standard"
 
 
 def test_ble_is_refused_even_if_allowlisted(monkeypatch):
@@ -138,21 +156,23 @@ def snap(**overrides):
         "operatingMode": "schlage",
         "lastContactAt": "2026-12-12T19:59:00.000000Z",
         "contactSource": "lastTalkedTime",
+        "contactStaleAfterS": 300,
     }
     base.update(overrides)
     return base
 
 
-def refusal(s, locked=True, allow_unlock=True, now=NOW, stale=300.0):
-    return command_refusal(s, locked=locked, allow_unlock=allow_unlock, now=now, contact_stale_after_s=stale)
+def refusal(s, locked=True, allow_unlock=True, now=NOW):
+    return command_refusal(s, locked=locked, allow_unlock=allow_unlock, now=now)
 
 
 @pytest.mark.parametrize("device_type", sorted(EXPECTED))
-def test_every_documented_type_is_refused_today(device_type):
+def test_every_documented_type_maps_to_its_refusal(device_type):
     c = classify_device_type(device_type)
     expected = {
+        "eligible": None,
         "refused": RefusalReason.BLE_TRANSPORT,
-        "pending_d14": RefusalReason.NOT_ALLOWLISTED,
+        "not_allowlisted": RefusalReason.NOT_ALLOWLISTED,
         "read_only": RefusalReason.READ_ONLY_TYPE,
         "not_a_lock": RefusalReason.NOT_A_LOCK,
     }[c.command_policy]
@@ -172,7 +192,14 @@ CASES = [
     (snap(operatingMode="not_reported"), {}, None),
     (snap(contactSource="connectivityUpdated"), {}, RefusalReason.NO_CONTACT_TIME),
     (snap(contactSource="none", lastContactAt=None), {}, RefusalReason.NO_CONTACT_TIME),
-    (snap(), {"stale": None}, RefusalReason.CONTACT_THRESHOLD_UNCALIBRATED),
+    (snap(contactStaleAfterS=None), {}, RefusalReason.CONTACT_THRESHOLD_UNCALIBRATED),
+    (snap(contactStaleAfterS=0), {}, RefusalReason.CONTACT_THRESHOLD_UNCALIBRATED),
+    (snap(contactStaleAfterS=-300), {}, RefusalReason.CONTACT_THRESHOLD_UNCALIBRATED),
+    (snap(contactStaleAfterS=300.0), {}, RefusalReason.CONTACT_THRESHOLD_UNCALIBRATED),
+    (snap(contactStaleAfterS=True), {}, RefusalReason.CONTACT_THRESHOLD_UNCALIBRATED),
+    (snap(contactStaleAfterS="300"), {}, RefusalReason.CONTACT_THRESHOLD_UNCALIBRATED),
+    (snap(lastContactAt="2026-12-12T18:00:00.000000Z", contactStaleAfterS=7320), {}, None),
+    (snap(lastContactAt="2026-12-12T17:57:59.000000Z", contactStaleAfterS=7320), {}, RefusalReason.CONTACT_STALE),
     (snap(lastContactAt="2026-12-12T19:54:59.000000Z"), {}, RefusalReason.CONTACT_STALE),
     (snap(lastContactAt="2026-12-12T19:55:00.000000Z"), {}, None),
     (snap(lastContactAt="2026-12-12T20:02:00.000000Z"), {}, None),
@@ -197,3 +224,37 @@ def test_now_must_be_timezone_aware():
 def test_non_utc_now_is_converted():
     plus_one = timezone(timedelta(hours=1))
     assert refusal(snap(), now=NOW.astimezone(plus_one)) is None
+
+
+def test_observed_lock_shape_is_refused_for_lack_of_last_talked_time():
+    # The M2b owner read: allowlisted type, connected, no opMode, contact only
+    # from connectivityUpdated. Commands stay off until a confirmation signal
+    # is chosen and proven (decision 2026-12-13).
+    s = snap(operatingMode="not_reported", contactSource="connectivityUpdated",
+             lastContactAt="2026-12-12T19:59:50.000000Z", contactStaleAfterS=7320)
+    assert classify_device_type("be489wifi").command_policy == CommandPolicy.ELIGIBLE
+    assert refusal(s) == RefusalReason.NO_CONTACT_TIME
+
+
+# ---- contact_stale_after_s: per-lock threshold ----
+@pytest.mark.parametrize(("minutes", "expected"), [
+    (60, 7320),     # observed setting: 2 x 60 x 60 + 120
+    (1, 240),
+    (15, 1920),
+    (1440, 172920),
+    (None, 7200),   # not reported
+    (0, 7200),
+    (-60, 7200),
+    (1441, 7200),
+    (60.0, 7200),   # not an int
+    ("60", 7200),
+    (True, 7200),   # bool is not a count of minutes
+    ("<REDACTED>", 7200),
+])
+def test_contact_stale_after_s(minutes, expected):
+    assert contact_stale_after_s(minutes) == expected
+
+
+def test_fallback_and_skew_constants():
+    assert policy.DEFAULT_CONTACT_STALE_AFTER_S == 7200
+    assert policy.CONTACT_SKEW_SECONDS == 120.0

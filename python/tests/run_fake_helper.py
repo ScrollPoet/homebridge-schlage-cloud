@@ -6,9 +6,8 @@ package. Launch it with the same interpreter flags as production:
     python -u -B -E -s -X utf8 tests/run_fake_helper.py '<scenario JSON>'
 
 The scenario JSON configures FakeBackend (see fakes.py) and may set
-"allowlist" (device types to treat as allowlisted) and
-"contact_stale_after_s". It never carries credentials: the synthetic login
-password arrives on stdin, as in production.
+"allowlist" to replace the frozen D14 allowlist. It never carries
+credentials: the synthetic login password arrives on stdin, as in production.
 
 The network is blocked in this process before anything else is imported.
 """
@@ -37,9 +36,10 @@ BACKEND_OPTIONS = {"specs", "accept_login", "read_delay_s", "hang_read", "hang_w
 
 def run() -> None:
     scenario = json.loads(sys.argv[1]) if len(sys.argv) > 1 else {}
-    policy.COMMAND_ALLOWLIST = frozenset(scenario.get("allowlist", []))
+    if "allowlist" in scenario:
+        policy.COMMAND_ALLOWLIST = frozenset(scenario["allowlist"])
     backend = FakeBackend(**{k: v for k, v in scenario.items() if k in BACKEND_OPTIONS})
-    main(backend, contact_stale_after_s=scenario.get("contact_stale_after_s"))
+    main(backend)
 
 
 if __name__ == "__main__":
