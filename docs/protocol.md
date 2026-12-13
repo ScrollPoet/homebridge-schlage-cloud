@@ -55,7 +55,7 @@ Tests drive the runtime with a synthetic backend. Separate tests check error cla
 
   `fetchSeq` is the sequence number of the command worker's own fresh read. The reply from the write itself is discarded and never treated as confirmation. Node confirms only from later fresh reads (plan §7), whose `fetchSeq` is higher.
 
-  An **error** response to `set_locked` also carries a top-level `writeAttempted` boolean. `false` means the failure came before the write (nothing was sent to the lock). `true` means the write itself raised, so the outcome is **unknown**: it may have reached the lock.
+  An **error** response to `set_locked` also carries a top-level `writeAttempted` boolean. `false` means the failure came before the write (nothing was sent to the lock). `true` means the write itself raised, so the outcome is **unknown**: it may have reached the lock. The one exception is a `protocol` error (for example `bad_params` or `worker_busy`): the main thread answers it before any worker runs, so it carries no `writeAttempted` field, and nothing was written.
 - There are no access-code methods in v1.
 
 ## Responses

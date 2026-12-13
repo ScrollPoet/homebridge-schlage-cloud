@@ -39,3 +39,6 @@ Thumbs.db
 .idea/
 .vscode/
 *.log
+
+# TypeScript incremental build info
+*.tsbuildinfo

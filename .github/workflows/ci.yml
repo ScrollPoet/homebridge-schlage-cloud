@@ -106,3 +106,46 @@ jobs:
         run: >-
           scripts/check-runtime-install.sh "${{ steps.python.outputs.python-path }}"
           "$RUNNER_TEMP/runtime-check" --real-tests
+
+  node-tests:
+    name: Node ${{ matrix.node-version }} plugin tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ["22", "24", "26"]
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      # The contract test runs the real helper with its synthetic backend.
+      # It needs only the standard library: no packages are installed.
+      - name: Set up Python (for the contract test)
+        id: python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      # Exact install from package-lock.json. No package's install scripts
+      # run in CI, whatever the npm version's default.
+      - name: Install dev dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build
+        run: npm run build
+
+      - name: Run plugin tests
+        env:
+          SCHLAGE_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
+        run: npm test

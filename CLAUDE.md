@@ -27,7 +27,16 @@ Python helper (run from the repository root):
 
 Install from a lock only with hashes required: `pip --isolated install --no-cache-dir --no-deps --require-hashes --only-binary=:all: --index-url https://pypi.org/simple -r <lock>`, with `PIP_CONFIG_FILE=/dev/null`.
 
-Node build, lint, and test commands will be added together with the Node code.
+Node plugin (run from the repository root; Node 22.12+, 24 or 26):
+
+- **Install dev dependencies** exactly as locked, with no install scripts: `npm ci --ignore-scripts`. The package has no runtime dependencies.
+- **Typecheck** source and tests: `npm run typecheck`
+- **Build** `src/` into `dist/`: `npm run build`
+- **Unit and contract tests** (vitest): `npm test`. The contract test runs the real helper with its synthetic backend (`python/tests/run_fake_helper.py`), so it needs a Python 3.11+ interpreter: set `SCHLAGE_TEST_PYTHON`, or create the cloud-free `.venv` described above. It needs no packages beyond the standard library.
+- **Real bootstrap checks (opt-in, downloads from PyPI):** `npm run test:bootstrap`. They build the helper's runtime environment twice with the production pip command, into `.scratch-storage/` only. Set `SCHLAGE_BOOTSTRAP_PYTHON` to choose the interpreter. They are not part of `npm test` or CI.
+- Tests that need a Homebridge storage directory create one under the gitignored `.scratch-storage/`. They never use `~/.homebridge`.
+
+There is no separate linter yet; `npm run typecheck` runs TypeScript in strict mode.
 
 ## Rules
 
