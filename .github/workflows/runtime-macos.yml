@@ -28,9 +28,13 @@ concurrency:
 
 jobs:
   runtime-install-macos:
-    name: Runtime install + hello (macOS arm64, Python 3.14)
+    name: Runtime install + hello (macOS arm64, Python ${{ matrix.python-version }})
     runs-on: macos-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.14", "3.15"]
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -41,7 +45,7 @@ jobs:
         id: python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.14"
+          python-version: ${{ matrix.python-version }}
 
       - name: Confirm arm64
         run: test "$(uname -m)" = arm64
