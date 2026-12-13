@@ -214,6 +214,120 @@ def test_action_type_is_reported_as_a_token():
     assert record["actionType"] == "thumbTurn"
 
 
-def test_interval_floor():
+@pytest.mark.parametrize("interval,duration", [
+    ("4", "600"),      # below the fast floor
+    ("0", "600"),
+    ("-5", "600"),
+    ("5", "0"),        # fast interval needs a bounded watch, not a single read
+    ("5", "2701"),     # fast watch longer than 45 minutes
+    ("29", "2701"),
+    ("29", "10800"),
+    ("30", "10801"),   # normal watch longer than 3 hours
+])
+def test_interval_and_duration_bounds_refused(interval, duration):
     with pytest.raises(SystemExit):
-        probe.parse_args(["--account", "owner", "--out", "x", "--interval", "10"])
+        probe.parse_args(["--account", "owner", "--out", "x",
+                          "--interval", interval, "--duration", duration])
+
+
+@pytest.mark.parametrize("interval,duration,fast", [
+    ("5", "1", True),
+    ("5", "2400", True),
+    ("5", "2700", True),
+    ("10", "2700", True),
+    ("29", "2700", True),
+    ("30", "0", False),
+    ("30", "10800", False),
+    ("120", "4500", False),
+])
+def test_interval_and_duration_bounds_accepted(interval, duration, fast):
+    args = probe.parse_args(["--account", "owner", "--out", "x",
+                             "--interval", interval, "--duration", duration])
+    assert probe.is_fast(args) is fast
+
+
+def test_default_interval_is_the_plugin_floor():
+    args = probe.parse_args(["--account", "owner", "--out", "x"])
+    assert args.interval == probe.MIN_INTERVAL == 30
+    assert args.duration == 0
+    assert probe.is_fast(args) is False
+
+
+class FakeClock:
+    """Stands in for the probe's ``time`` module: sleeping advances the clock."""
+
+    def __init__(self):
+        self.now = 1000.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        assert seconds > 0
+        self.now += seconds
+
+    def time(self):
+        return 1_765_000_000.0 + self.now
+
+
+def test_fast_watch_reads_on_schedule_and_stays_read_only(tmp_path, monkeypatch, capsys, guarded):
+    out = tmp_path / "door.jsonl"
+    answers = iter([USERNAME, PASSWORD])
+    clock = FakeClock()
+    backend_holder = {}
+
+    class RecordingBackend(FakeBackend):
+        def __init__(self, version):
+            super().__init__(version)
+            self.read_times = []
+            backend_holder["b"] = self
+
+        def fetch_locks(self):
+            self.read_times.append(clock.now)
+            return super().fetch_locks()
+
+    monkeypatch.setattr(probe.getpass, "getpass", lambda prompt="": next(answers))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(probe, "PyschlageBackend", RecordingBackend)
+    monkeypatch.setattr(probe, "time", clock)
+    monkeypatch.setattr(probe.signal, "signal", lambda *a: None)
+    # The real guard is installed by the fixture; a fast watch must not trip it.
+    code = probe.main(["--account", "owner", "--out", str(out),
+                       "--interval", "5", "--duration", "22"])
+    assert code == 0
+    backend = backend_holder["b"]
+    assert backend.logins == 1
+    # Reads at 0, 5, 10, 15 and 20 s; the next slot (25 s) is past the 22 s deadline.
+    assert [round(t - 1000.0, 3) for t in backend.read_times] == [0.0, 5.0, 10.0, 15.0, 20.0]
+    lines = [json.loads(line) for line in out.read_text().splitlines()]
+    start = lines[0]
+    assert start["type"] == "start" and start["probeVersion"] == 3
+    assert start["intervalS"] == 5 and start["durationS"] == 22
+    assert start["fastWatch"] is True and start["mode"] == "watch"
+    reads = [line for line in lines if line["type"] == "read"]
+    assert [r["seq"] for r in reads] == [1, 2, 3, 4, 5]
+    summary = lines[-1]
+    assert summary["readsOk"] == 5 and summary["stopReason"] == "completed"
+    assert summary["guardRefusals"] == 0 and guarded.refused == 0
+    assert summary["redactorHits"] == 0
+    printed = capsys.readouterr().out
+    for value in planted_values():
+        assert value.lower() not in printed.lower(), value
+        assert value.lower() not in out.read_text().lower(), value
+    assert '"credentialsAbsentFromOutput": "pass"' in printed
+
+
+def test_normal_watch_start_record_is_not_fast(tmp_path, monkeypatch, capsys, guarded):
+    out = tmp_path / "soak.jsonl"
+    answers = iter([USERNAME, PASSWORD])
+    monkeypatch.setattr(probe.getpass, "getpass", lambda prompt="": next(answers))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(probe, "PyschlageBackend", FakeBackend)
+    monkeypatch.setattr(probe, "time", FakeClock())
+    monkeypatch.setattr(probe.signal, "signal", lambda *a: None)
+    assert probe.main(["--account", "owner", "--out", str(out),
+                       "--interval", "30", "--duration", "60"]) == 0
+    lines = [json.loads(line) for line in out.read_text().splitlines()]
+    assert lines[0]["fastWatch"] is False and lines[0]["intervalS"] == 30
+    assert [line["seq"] for line in lines if line["type"] == "read"] == [1, 2, 3]
+    capsys.readouterr()

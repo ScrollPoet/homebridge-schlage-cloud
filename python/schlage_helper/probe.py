@@ -6,6 +6,16 @@ terminal::
     python -u -B -E -s -X utf8 -m schlage_helper.probe --account owner --out <file>
     python -u -B -E -s -X utf8 -m schlage_helper.probe --account owner --out <file> \\
         --interval 30 --duration 4500
+    python -u -B -E -s -X utf8 -m schlage_helper.probe --account owner --out <file> \\
+        --interval 5 --duration 2400
+
+Read interval
+    Watch mode reads every 30 s or slower, the plugin's own floor (D8), for
+    up to 3 hours. A faster interval, down to 5 s, is allowed only for a
+    bounded watch of at most 45 minutes. It exists for the pre-M5 door
+    experiment, which must time cloud changes against the 3-30 s
+    confirmation schedule; a 30 s read cannot resolve that. The plugin's
+    30 s floor is unchanged, and the probe is not shipped in the package.
 
 Credentials
     The username and password are read with ``getpass`` from the terminal at
@@ -55,9 +65,14 @@ from .errors import Phase, classify
 from .mapping import build_snapshot
 from .redact import Redactor, log_id
 
-PROBE_VERSION = 2
+PROBE_VERSION = 3
 MIN_INTERVAL = 30
 MAX_DURATION = 3 * 60 * 60
+# Bounded fast watch for the door experiment: reads faster than MIN_INTERVAL
+# are allowed only down to FAST_MIN_INTERVAL and only for a watch of at most
+# FAST_MAX_DURATION (540 reads at 5 s).
+FAST_MIN_INTERVAL = 5
+FAST_MAX_DURATION = 45 * 60
 MAX_CONSECUTIVE_FAILURES = 3
 STOP_KINDS = frozenset({"auth_rejected", "auth_action_required", "auth_unsupported",
                         "rate_limited", "forbidden"})
@@ -494,15 +509,23 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                         help="label only; the account is whatever you type at the prompt")
     parser.add_argument("--out", required=True, help="output file (JSON lines, mode 0600)")
     parser.add_argument("--interval", type=int, default=MIN_INTERVAL,
-                        help=f"seconds between reads in watch mode (minimum {MIN_INTERVAL})")
+                        help=f"seconds between reads in watch mode (minimum {MIN_INTERVAL}; "
+                             f"down to {FAST_MIN_INTERVAL} for a watch of at most "
+                             f"{FAST_MAX_DURATION} s)")
     parser.add_argument("--duration", type=int, default=0,
                         help="watch for this many seconds; 0 = one read")
     args = parser.parse_args(argv)
-    if args.interval < MIN_INTERVAL:
-        parser.error(f"--interval must be at least {MIN_INTERVAL}")
+    if args.interval < FAST_MIN_INTERVAL:
+        parser.error(f"--interval must be at least {FAST_MIN_INTERVAL}")
     if not 0 <= args.duration <= MAX_DURATION:
         parser.error(f"--duration must be 0..{MAX_DURATION}")
+    if args.interval < MIN_INTERVAL and not 0 < args.duration <= FAST_MAX_DURATION:
+        parser.error(f"--interval below {MIN_INTERVAL} needs --duration 1..{FAST_MAX_DURATION}")
     return args
+
+
+def is_fast(args: argparse.Namespace) -> bool:
+    return args.interval < MIN_INTERVAL
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -545,6 +568,7 @@ def main(argv: list[str] | None = None) -> int:
                   "account": args.account, "at": iso(run_start),
                   "python": ".".join(map(str, sys.version_info[:3])), "pyschlage": version,
                   "mode": "watch" if args.duration else "single", "intervalS": args.interval,
+                  "fastWatch": is_fast(args),
                   "durationS": args.duration, "machineUtcOffsetNow": tz_offset_local(run_start)})
 
     backend = PyschlageBackend(version)
