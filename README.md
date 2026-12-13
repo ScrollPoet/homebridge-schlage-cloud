@@ -20,8 +20,23 @@ On first start, the plugin will download hash-pinned Python packages from PyPI i
 
 ## Platforms (planned)
 
-- macOS on Apple silicon and Linux (x86_64 and aarch64), with CPython 3.11 or later.
+- macOS on Apple silicon and Linux (x86_64 and aarch64).
 - Windows and 32-bit ARM Linux (for example, 32-bit Raspberry Pi OS) are not planned for the first release.
+
+### Python versions
+
+The Python helper accepts **CPython 3.11, 3.12, 3.13, 3.14 and 3.15**.
+
+What CI checks, on every relevant change:
+
+- The helper's unit tests on Linux x86_64 with 3.11 through 3.15.
+- A binary-only, hash-checked install of the runtime dependencies, the helper's `hello` check, and the real-library tests:
+  - on Linux x86_64 with 3.11, 3.14 and 3.15;
+  - on macOS Apple silicon with 3.14 and 3.15.
+
+These checks use no Schlage account and no lock. They show that the helper installs and starts on these versions, not that any lock works with them.
+
+On Python 3.15, the `frozenlist` dependency (1.8.0) publishes no compiled wheel, so pip installs its pure-Python wheel instead. That wheel is hash-pinned in the lock like every other file. The compiled version only makes it faster, and the helper doesn't need that speed.
 
 ## Supported locks
 

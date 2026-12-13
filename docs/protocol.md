@@ -46,7 +46,7 @@ Tests drive the runtime with a synthetic backend. Separate tests check error cla
 | `set_locked` | `deviceId` (string), `locked` (bool), `allowUnlock` (bool) | command | `{outcome, reason?, snapshot?, preLastTalkedTime?, preSnapshot?, fetchSeq}` |
 | `shutdown` | none | main | `{}`, then the helper exits |
 
-- **`hello`:** `backend` is `"available"` or `"unavailable"` (pyschlage not importable). `pyschlage` is the installed version or `null`. `loginCount` counts the password logins this helper process has made.
+- **`hello`:** `backend` is `"available"` or `"unavailable"` (pyschlage not importable). `pyschlage` is the installed version or `null`. `loginCount` counts the password logins this helper process has made. `python` is the interpreter version. The helper supports CPython 3.11 through 3.15. On 3.15 the `frozenlist` dependency installs as its pure-Python wheel, because no compiled 3.15 wheel is published.
 - **`login`:** its params are never logged or echoed by either side, not even their names. A `Request` object's `repr` shows only `id` and `method`.
 - **`set_locked`:** `outcome` is one of:
   - `"refused"`, with `reason` from the refusal table below. No write was sent.
