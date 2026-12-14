@@ -30,13 +30,13 @@ const USERNAME = "synthetic.contract@example.invalid";
 
 // The lock shape observed at M2b: be489wifi, connected, no opMode, only
 // connectivityUpdated, deep-query setting 60 minutes.
+// The M2b observed lock shape: no opMode, contact from connectivityUpdated
+// only (the fake's default), check-in setting 60. Starts unlocked.
 const OBSERVED_SHAPE = {
   device_id: SYNTHETIC_DEVICE_ID,
   operating_mode: null,
-  diagnostics: {
-    attributes: { periodicDeepQueryTimeSetting: 60, macAddress: "<REDACTED>" },
-    connectivityUpdated: "2026-12-12T20:00:00.000Z",
-  },
+  deep_query_minutes: 60,
+  raw_lock_state: 0,
 };
 
 let scratch: { path: string; cleanup: () => Promise<void> };
@@ -114,19 +114,46 @@ describe("contract with the real helper (synthetic backend)", () => {
       deviceType: "be489wifi",
       commandPolicy: "eligible",
       operatingMode: "not_reported",
+      lockState: "unlocked",
       contactSource: "connectivityUpdated",
       contactStaleAfterS: 7320,
-      lastContactAt: "2026-12-12T20:00:00.000000Z",
       fetchSeq: list.result.fetchSeq,
     });
+    expect(snap?.connectivityUpdatedAt).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/);
+    expect(snap?.lastContactAt).toBe(snap?.connectivityUpdatedAt);
 
-    // The observed lock shape is refused before any write: no lastTalkedTime.
-    for (const locked of [true, false]) {
-      const cmd = await c.request("set_locked", { deviceId: SYNTHETIC_DEVICE_ID, locked, allowUnlock: true });
-      expect(cmd).toMatchObject({ ok: true, result: { outcome: "refused", reason: "no_contact_time" } });
-    }
+    // Unlock is refused by the helper whatever allowUnlock says (M5a).
+    const unlock = await c.request("set_locked", { deviceId: SYNTHETIC_DEVICE_ID, locked: false, allowUnlock: true });
+    expect(unlock).toMatchObject({ ok: true, result: { outcome: "refused", reason: "unlock_not_allowed" } });
+
+    // Lock: accepted, with the pre-write command clock and a pre-write snapshot.
+    const lock = await c.request("set_locked", { deviceId: SYNTHETIC_DEVICE_ID, locked: true, allowUnlock: false });
+    if (!lock.ok || lock.result.outcome !== "accepted") throw new Error("lock was not accepted");
+    expect(lock.result.preSnapshot.lockState).toBe("unlocked");
+    expect(lock.result.preConnectivityUpdatedAt).toBe(snap?.connectivityUpdatedAt);
+
+    // A later read shows the target with an advanced stamp: O1 holds.
+    const after = await c.request("list_locks", {});
+    if (!after.ok) throw new Error("list_locks failed");
+    const s2 = after.result.locks[0]!;
+    expect(s2.lockState).toBe("locked");
+    expect(Date.parse(s2.connectivityUpdatedAt!)).toBeGreaterThan(Date.parse(lock.result.preConnectivityUpdatedAt));
+    expect(s2.lastActionKind).toBe("remote");
+
+    // Locking a locked lock sends nothing.
+    const again = await c.request("set_locked", { deviceId: SYNTHETIC_DEVICE_ID, locked: true, allowUnlock: false });
+    expect(again).toMatchObject({ ok: true, result: { outcome: "already", snapshot: { lockState: "locked" } } });
+
     const missing = await c.request("set_locked", { deviceId: "not-a-real-id", locked: true, allowUnlock: false });
     expect(missing).toMatchObject({ ok: true, result: { outcome: "refused", reason: "missing_from_list" } });
+  });
+
+  it("a write that fails after it may have landed reports writeAttempted and an unknown outcome", async () => {
+    const c = makeClient({ specs: [OBSERVED_SHAPE], write_error: "cloud_503" });
+    await ready(c);
+    expect(await c.request("login", { username: USERNAME, password: PASSWORD })).toMatchObject({ ok: true });
+    const r = await c.request("set_locked", { deviceId: SYNTHETIC_DEVICE_ID, locked: true, allowUnlock: false });
+    expect(r).toMatchObject({ ok: false, error: { kind: "cloud", httpStatus: 503, writeAttempted: true, outcomeUnknown: true } });
   });
 
   it("a rejected login reports auth_rejected, and the password never appears anywhere", async () => {

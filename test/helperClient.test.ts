@@ -295,7 +295,7 @@ describe("set_locked outcomes", () => {
       child().reply({
         id: req.id,
         ok: true,
-        result: { outcome: "accepted", preLastTalkedTime: null, preSnapshot: snapshot({ lockState: "open" }), fetchSeq: 1 },
+        result: { outcome: "accepted", preConnectivityUpdatedAt: "2026-01-01T00:00:00.000000Z", preSnapshot: snapshot({ lockState: "open" }), fetchSeq: 1 },
       });
     expect(await client.request("set_locked", params)).toMatchObject({ ok: false, error: { subkind: "bad_response", outcomeUnknown: true } });
     expect(child().signals).toEqual([]);

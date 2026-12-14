@@ -16,12 +16,17 @@
  * Absence is judged only from successful, non-empty lists, so a cloud outage
  * never counts towards the 24 hours.
  *
+ * Every applied snapshot also updates the lock's remembered action kind
+ * (E7): a `cloud_query` (the cloud talked to the lock, nobody acted) keeps the
+ * previous kind while the state is unchanged, and reads `unknown` when it
+ * comes with a state change, because the event itself was missed.
+ *
  * Accessory context holds only `{deviceId, family, transportClass,
  * lastSeenAt}`. The device id never reaches a log line: locks appear as
  * `lock#<id>`, and every device id is added to the Redactor as well.
  */
 import type { FetchOrder } from "./helper/fetchOrder.js";
-import type { ListLocksResult, LockSnapshot } from "./helper/protocol.js";
+import type { ActionKind, ListLocksResult, LockSnapshot } from "./helper/protocol.js";
 import { logId } from "./ids.js";
 import type { Logger } from "./logger.js";
 import type { Redactor } from "./redact.js";
@@ -47,6 +52,8 @@ export interface LockRecord extends LockView {
   missingWarnedAt: number | null;
   persistedSeenAt: number | null;
   cloudName: string | null;
+  /** The last real action kind (never `cloud_query`), for log lines. */
+  actionKind: ActionKind;
 }
 
 export interface ApplyOutcome {
@@ -170,22 +177,7 @@ export class Discovery {
         }
         continue;
       }
-      if (!this.opts.fetchOrder().accept(generation, s.deviceId, s.fetchSeq)) {
-        log.debug(`Dropped an older snapshot for ${id} (fetchSeq ${s.fetchSeq}).`);
-        continue;
-      }
-      if (rec.presence !== "present") {
-        log.info(`${id} is listed by the Schlage cloud again.`);
-        rec.presence = "present";
-        rec.missingWarnedAt = null;
-      }
-      if (rec.cloudName !== null && rec.cloudName !== s.name) {
-        log.debug(`${id}: its name in the Schlage app changed. The HomeKit name is kept.`);
-      }
-      rec.cloudName = s.name;
-      rec.snapshot = s;
-      rec.appliedAt = now;
-      rec.lastKnownTarget = reportedTarget(s) ?? rec.lastKnownTarget;
+      if (!this.applyFresh(rec, s, generation, now)) continue;
 
       const changed = rec.context.family !== s.family || rec.context.transportClass !== s.transportClass;
       rec.context.family = s.family;
@@ -206,6 +198,40 @@ export class Discovery {
     }
     this.warnLongMissing(now);
     return out;
+  }
+
+  /**
+   * Apply the snapshot a `set_locked` result carries (`already`, or the
+   * pre-write read of `accepted`): a real fresh read of one lock. Only for a
+   * known lock that is not in HomeKit mode; FetchOrder still decides.
+   */
+  applyCommandSnapshot(s: LockSnapshot, generation: number): boolean {
+    const rec = this.records.get(s.deviceId);
+    if (rec === undefined) return false;
+    if (HOMEKIT_MODES.has(s.operatingMode) && !this.opts.includeHomeKitModeLocks) return false;
+    return this.applyFresh(rec, s, generation, this.now());
+  }
+
+  private applyFresh(rec: LockRecord, s: LockSnapshot, generation: number, now: number): boolean {
+    const id = rec.logId;
+    if (!this.opts.fetchOrder().accept(generation, s.deviceId, s.fetchSeq)) {
+      this.opts.log.debug(`Dropped an older snapshot for ${id} (fetchSeq ${s.fetchSeq}).`);
+      return false;
+    }
+    if (rec.presence !== "present") {
+      this.opts.log.info(`${id} is listed by the Schlage cloud again.`);
+      rec.presence = "present";
+      rec.missingWarnedAt = null;
+    }
+    if (rec.cloudName !== null && rec.cloudName !== s.name) {
+      this.opts.log.debug(`${id}: its name in the Schlage app changed. The HomeKit name is kept.`);
+    }
+    rec.actionKind = rememberedActionKind(rec.snapshot, rec.actionKind, s);
+    rec.cloudName = s.name;
+    rec.snapshot = s;
+    rec.appliedAt = now;
+    rec.lastKnownTarget = reportedTarget(s) ?? rec.lastKnownTarget;
+    return true;
   }
 
   private warnLongMissing(now: number): void {
@@ -241,7 +267,20 @@ function newRecord(context: LockContext): LockRecord {
     missingWarnedAt: null,
     persistedSeenAt: null,
     cloudName: null,
+    actionKind: "unknown",
+    command: null,
   };
+}
+
+/**
+ * E7: a cloud query is not an action. It keeps the previous real kind while
+ * the lock state is unchanged; with a state change the acting event was
+ * missed, so the kind is unknown.
+ */
+export function rememberedActionKind(previous: LockSnapshot | null, kept: ActionKind, next: LockSnapshot): ActionKind {
+  if (next.lastActionKind !== "cloud_query") return next.lastActionKind;
+  if (previous !== null && previous.lockState === next.lockState) return kept;
+  return "unknown";
 }
 
 export function isLockContext(value: unknown): value is LockContext {
@@ -268,4 +307,14 @@ export function homeKitName(cloudName: string): string {
   if (name.length > NAME_MAX) name = name.slice(0, NAME_MAX);
   name = name.replace(/^[^\p{L}\p{N}]+/u, "").replace(/[^\p{L}\p{N}]+$/u, "");
   return HOMEKIT_NAME.test(name) ? name : FALLBACK_NAME;
+}
+
+/** An action kind as words for log lines. */
+export function actionText(kind: ActionKind): string {
+  switch (kind) {
+    case "auto_lock": return "auto-lock";
+    case "one_touch": return "one-touch";
+    case "cloud_query": return "unknown"; // never stored; defensive
+    default: return kind;
+  }
 }

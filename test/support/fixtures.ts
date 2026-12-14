@@ -23,6 +23,7 @@ export function snapshot(overrides: Record<string, unknown> = {}): Record<string
     lastContactAt: "2026-01-01T00:00:00.000000Z",
     contactSource: "connectivityUpdated",
     contactStaleAfterS: 7320,
+    connectivityUpdatedAt: "2026-01-01T00:00:00.000000Z",
     fetchedAt: "2026-01-01T00:01:00.000000Z",
     fetchSeq: 1,
     ...overrides,

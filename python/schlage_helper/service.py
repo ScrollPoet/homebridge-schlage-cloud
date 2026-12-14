@@ -15,7 +15,8 @@ carry that number so Node can drop responses that arrive out of order.
 
 No pyschlage Lock object outlives the request that fetched it. The command
 worker validates a lock on its own fresh read, writes, and discards the
-object, including anything the write reported back.
+object and the whole fresh list, including anything the write reported back.
+The ``accepted`` result carries only the pre-write snapshot.
 """
 
 from __future__ import annotations
@@ -30,10 +31,10 @@ from datetime import datetime, timezone
 from typing import IO, Any
 
 from . import __version__
-from .backend import Backend
+from .backend import Backend, CommandsDisabledError, UnlockDisabledError
 from .errors import ErrorInfo, Kind, Phase, classify, protocol_error
 from .mapping import build_snapshot, build_snapshots
-from .policy import command_refusal
+from .policy import RefusalReason, command_refusal
 from .protocol import (
     MAX_LINE_BYTES,
     OUTCOME_ACCEPTED,
@@ -273,14 +274,24 @@ class Service:
 
         try:
             self._backend.write_locked(target, locked)
+        except (UnlockDisabledError, CommandsDisabledError) as exc:
+            # The backend's own guard, raised before it touches the lock: nothing
+            # was sent. Unreachable while the policy check above holds.
+            guard = (RefusalReason.UNLOCK_NOT_ALLOWED if isinstance(exc, UnlockDisabledError)
+                     else RefusalReason.NOT_ALLOWLISTED)
+            self.log("warn", "command_refused_by_backend_guard", lock=lid, locked=locked, reason=guard.value)
+            return encode_ok(req.id, {"outcome": OUTCOME_REFUSED, "reason": guard.value, "fetchSeq": seq})
         except Exception as exc:  # noqa: BLE001 - outcome unknown: the write may have landed
             return self._fail(req, classify(exc, Phase.COMMAND), writeAttempted=True)
         finally:
-            del target  # the write's echo is never read
+            # The write may have written its reply into the object: drop every
+            # reference to it and to the fresh list, unread.
+            locks.clear()
+            del target
         self.log("info", "command_accepted", lock=lid, locked=locked)
         return encode_ok(req.id, {
             "outcome": OUTCOME_ACCEPTED,
-            "preLastTalkedTime": snapshot["lastContactAt"],
+            "preConnectivityUpdatedAt": snapshot["connectivityUpdatedAt"],
             "preSnapshot": snapshot,
             "fetchSeq": seq,
         })

@@ -1,5 +1,5 @@
 /**
- * Platform contract test (C12): the whole read path with the REAL helper
+ * Platform contract test (C12): the whole read and command path with the REAL helper
  * process (python/schlage_helper, launched with the production flags) and
  * its synthetic backend (python/tests/run_fake_helper.py), the real
  * HelperClient, the real persisted LoginBudget and real HAP-NodeJS
@@ -114,7 +114,7 @@ function lockOf(acc: FakePlatformAccessory) {
 }
 
 describe("platform contract with the real helper (synthetic backend)", () => {
-  it("signs in once, reads, and shows the observed lock shape read-only", async () => {
+  it("signs in once, reads, shows the observed lock shape, and refuses unlock", async () => {
     start({ specs: [observedShape()] });
     await vi.waitFor(() => expect(api.registered).toHaveLength(1), { timeout: 10_000, interval: 50 });
     const acc = api.registered[0]!;
@@ -127,7 +127,7 @@ describe("platform contract with the real helper (synthetic backend)", () => {
     const info = acc.getService(S.AccessoryInformation)!;
     expect(info.getCharacteristic(C.FirmwareRevision).value).toBe("10.00.00000000");
 
-    // A HomeKit write is refused in Node; the helper never sees set_locked.
+    // An unlock is refused in Node (M5a); the helper never sees set_locked.
     expect(await write(lock.getCharacteristic(C.LockTargetState), C.LockTargetState.UNSECURED)).toEqual({ status: hap.HAPStatus.NOT_ALLOWED_IN_CURRENT_STATE });
 
     // Exactly one password login, recorded in the persisted budget first.
@@ -145,6 +145,64 @@ describe("platform contract with the real helper (synthetic backend)", () => {
     expect(log.text()).not.toContain(SYNTHETIC_DEVICE_ID);
     expect(log.at("info")).toContain(`${logId(SYNTHETIC_DEVICE_ID)}: available, SECURED (reported by the Schlage cloud; last action: unknown).`);
     expect(clients[0]!.state).toBe("stopped");
+  });
+
+  it("locks through HomeKit: late confirmation, jammed, and never confirmed, one write each and no retry", { timeout: 60_000 }, async () => {
+    const LATE = SYNTHETIC_DEVICE_ID;
+    const JAM = "00000000-0000-4000-8000-00000000c002";
+    const NEVER = "00000000-0000-4000-8000-00000000c003";
+    // Unlocked, last contact a minute ago; the stamp advances only when the lock does something.
+    const base = { raw_lock_state: 0, contact_age_s: 60, deep_query_minutes: 60, operating_mode: null };
+    start({
+      specs: [
+        { ...base, device_id: LATE, name: "Late Door", on_write: "apply", confirm_delay_s: 4 },
+        { ...base, device_id: JAM, name: "Jam Door", on_write: "jam" },
+        { ...base, device_id: NEVER, name: "Never Door", on_write: "never" },
+      ],
+    });
+    await vi.waitFor(() => expect(api.registered).toHaveLength(3), { timeout: 10_000, interval: 50 });
+    const byName = (n: string) => lockOf(api.registered.find((a) => a.displayName === n)!);
+    const late = byName("Late Door");
+    const jam = byName("Jam Door");
+    const never = byName("Never Door");
+    for (const l of [late, jam, never]) {
+      await vi.waitFor(async () => expect(await read(l.getCharacteristic(C.LockCurrentState))).toEqual({ value: C.LockCurrentState.UNSECURED }), { timeout: 5_000 });
+    }
+
+    // Unlock: refused in Node before the helper.
+    expect(await write(late.getCharacteristic(C.LockTargetState), C.LockTargetState.UNSECURED)).toEqual({ status: hap.HAPStatus.NOT_ALLOWED_IN_CURRENT_STATE });
+
+    // Three lock requests at once: one command worker, sent one after another.
+    const t0 = Date.now();
+    const answers = await Promise.all([late, jam, never].map((l) => write(l.getCharacteristic(C.LockTargetState), C.LockTargetState.SECURED)));
+    expect(answers).toEqual([{ ok: true }, { ok: true }, { ok: true }]);
+    expect(Date.now() - t0).toBeLessThan(5_500); // the HomeKit hold
+
+    // Jammed: the +3 s read shows it with an advanced stamp.
+    await vi.waitFor(() => expect(jam.getCharacteristic(C.LockCurrentState).value).toBe(C.LockCurrentState.JAMMED), { timeout: 8_000, interval: 100 });
+    // Late: visible from +4 s, so the +6 s read confirms it (the +3 s read did not).
+    await vi.waitFor(() => expect(late.getCharacteristic(C.LockCurrentState).value).toBe(C.LockCurrentState.SECURED), { timeout: 12_000, interval: 100 });
+    expect(late.getCharacteristic(C.LockTargetState).value).toBe(C.LockTargetState.SECURED);
+    expect(never.getCharacteristic(C.LockTargetState).value).toBe(C.LockTargetState.SECURED); // still confirming
+    // Never: times out after the +30 s read; the target goes back.
+    await vi.waitFor(() => expect(never.getCharacteristic(C.LockTargetState).value).toBe(C.LockTargetState.UNSECURED), { timeout: 40_000, interval: 200 });
+    expect(never.getCharacteristic(C.LockCurrentState).value).toBe(C.LockCurrentState.UNSECURED);
+    expect(jam.getCharacteristic(C.LockTargetState).value).toBe(C.LockTargetState.UNSECURED);
+
+    const info = log.at("info");
+    const warn = log.at("warn");
+    expect(info.some((m) => m.startsWith(`${logId(LATE)} now LOCKED (reported after HomeKit lock request; last action: remote; `))).toBe(true);
+    expect(warn.some((m) => m.startsWith(`${logId(JAM)} reported JAMMED after a lock request (`))).toBe(true);
+    expect(warn).toContain(`${logId(NEVER)} did not confirm LOCKED within 30 s (last read: UNSECURED, contact not advanced). No retry; the lock may still change.`);
+    expect(info.filter((m) => m.includes("asked to unlock"))).toHaveLength(1);
+
+    // Each lock was written exactly once, and only to lock: the helper's own log of each write.
+    await platform!.close();
+    const helperLog = raw.join("");
+    expect(helperLog.match(/command_accepted/g) ?? []).toHaveLength(3);
+    expect(helperLog).not.toContain("command_refused"); // the unlock never reached the helper
+    for (const secret of [PASSWORD, USERNAME]) expect(helperLog + log.text()).not.toContain(secret);
+    for (const id of [LATE, JAM, NEVER]) expect(log.text()).not.toContain(id);
   });
 
   it("a rejected sign-in latches: one attempt, helper stopped, nothing registered", async () => {

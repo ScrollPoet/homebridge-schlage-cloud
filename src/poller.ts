@@ -11,6 +11,11 @@
  *   changes, a reminder every 30 minutes while they keep failing, one line on
  *   recovery, and a debug line for every read.
  *
+ * While a HomeKit command is written or confirmed, `canRead()` is false and
+ * the poller idles; the command controller kicks it when the command ends
+ * (E3). Every read takes a ticket from `readTicket()` when it is sent, so
+ * the controller can tell reads sent after a command's reply from older ones.
+ *
  * Freshness is not decided here. Each lock's snapshot carries its own
  * "applied at" time (stateMapping.ts), so a read that returns an empty or
  * partial list refreshes nothing for the locks it omits (C5).
@@ -35,7 +40,10 @@ export interface PollerOptions {
   helper: () => PollHelper | null;
   /** Helper ready and signed in. */
   canRead: () => boolean;
-  onResult: (result: ListLocksResult, generation: number) => void;
+  /** `ticket` is the read's ticket from `readTicket()` (0 without one). */
+  onResult: (result: ListLocksResult, generation: number, ticket: number) => void;
+  /** Called as each read is sent; returns its ticket. */
+  readTicket?: () => number;
   /** Returns true if auth took the failure over. */
   onAuthFailure: (err: RpcFailure) => boolean;
   /** Called after every read outcome, so the platform re-evaluates. */
@@ -73,6 +81,16 @@ export class Poller {
     void this.tick();
   }
 
+  /**
+   * Resume after a command paused polling: read at the next interval, unless
+   * a read is already running or scheduled. (After an unknown outcome the
+   * controller kicks instead, for an immediate read.)
+   */
+  resume(): void {
+    if (this.stopped || this.inFlight || this.timer !== null) return;
+    this.schedule(this.intervalMs);
+  }
+
   stop(): void {
     this.stopped = true;
     this.clearTimer();
@@ -88,6 +106,7 @@ export class Poller {
       return;
     }
     this.inFlight = true;
+    const ticket = this.opts.readTicket?.() ?? 0;
     let r: RpcResult<"list_locks">;
     try {
       r = await helper.request("list_locks", {});
@@ -96,14 +115,14 @@ export class Poller {
     }
     if (this.stopped) return;
     if (r.ok) {
-      this.succeeded(r.result, r.generation);
+      this.succeeded(r.result, r.generation, ticket);
     } else {
       this.failed(r.error);
     }
     this.opts.onSettled?.();
   }
 
-  private succeeded(result: ListLocksResult, generation: number): void {
+  private succeeded(result: ListLocksResult, generation: number, ticket: number): void {
     const now = this.now();
     if (this.failingSince !== null) {
       this.opts.log.info(`Schlage cloud reads recovered after ${minutes(now - this.failingSince)}.`);
@@ -114,7 +133,7 @@ export class Poller {
     this.lastSuccessAt = now;
     this.backoff.reset();
     this.opts.log.debug(`Read ${result.locks.length} lock(s), fetchSeq ${result.fetchSeq}; last success ${new Date(now).toISOString()}.`);
-    this.opts.onResult(result, generation);
+    this.opts.onResult(result, generation, ticket);
     this.schedule(this.intervalMs);
   }
 

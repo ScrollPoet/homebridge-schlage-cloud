@@ -119,8 +119,9 @@ def test_battery_low_states(state, expected):
 
 @pytest.mark.parametrize(("action", "expected"), [
     ("thumbTurn", "thumbturn"), ("accesscode", "keypad"), ("virtualKey", "remote"),
-    ("AppleHomeNFC", "nfc"), ("1touchLocking", "one_touch"), ("deepQuery", "unknown"),
-    ("somethingNew", "unknown"),
+    ("AppleHomeNFC", "nfc"), ("1touchLocking", "one_touch"), ("autoRelock", "auto_lock"),
+    ("deepQuery", "cloud_query"), ("periodicDeepQuery", "cloud_query"),
+    ("somethingNew", "unknown"), ("", "unknown"),
 ])
 def test_last_action_kinds(action, expected):
     meta = FakeLockStateMetadata(action_type=action, uuid=PLANTED[0], name=PLANTED[1])
@@ -163,6 +164,24 @@ def test_contact_falls_back_to_connectivity_updated():
     for talked in (None, "<REDACTED>", "garbage"):
         s = snapshot(make_lock(diagnostics=diagnostics(talked, "2026-12-12T19:00:00Z")))
         assert (s["lastContactAt"], s["contactSource"]) == ("2026-12-12T19:00:00.000000Z", "connectivityUpdated")
+
+
+def test_command_clock_is_connectivity_updated_even_when_last_talked_time_wins():
+    # E1: lastContactAt follows lastTalkedTime when present; the command clock
+    # stays on connectivityUpdated.
+    s = snapshot(make_lock(diagnostics=diagnostics("2026-12-12T20:00:00Z", "2026-12-12T19:00:00Z")))
+    assert s["contactSource"] == "lastTalkedTime"
+    assert s["connectivityUpdatedAt"] == "2026-12-12T19:00:00.000000Z"
+
+
+@pytest.mark.parametrize("raw", [None, "<REDACTED>", "garbage", 1765569600])
+def test_command_clock_is_null_without_a_usable_connectivity_updated(raw):
+    s = snapshot(make_lock(diagnostics=diagnostics("2026-12-12T20:00:00Z", raw)))
+    assert s["connectivityUpdatedAt"] is None
+
+
+def test_command_clock_is_null_when_diagnostics_fail():
+    assert snapshot(make_lock(diagnostics_error=RuntimeError(PLANTED[0])))["connectivityUpdatedAt"] is None
 
 
 def test_contact_none_when_both_missing():

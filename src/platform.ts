@@ -1,8 +1,8 @@
 /**
  * The Homebridge dynamic platform (plan §1, §3–§6): wires the Python
  * environment, the helper supervisor, sign-in, polling, discovery and the
- * accessories together. Read-only in this version: no `set_locked` request
- * is ever made, and every HomeKit write is refused in `lockAccessory.ts`.
+ * accessories together. Commands (M5a, lock only) go through
+ * `commandController.ts`; unlock is refused.
  *
  * Start-up:
  *   constructor          parse the config; missing credentials → one error, nothing starts
@@ -18,6 +18,7 @@ import { EventEmitter } from "node:events";
 import { fileURLToPath } from "node:url";
 import type { API, DynamicPlatformPlugin, Logging, PlatformAccessory, PlatformConfig } from "homebridge";
 import { AuthController, type AuthBudget, type AuthHelper } from "./auth.js";
+import { CommandController } from "./commandController.js";
 import { Discovery, homeKitName, type LockRecord } from "./discovery.js";
 import { FetchOrder } from "./helper/fetchOrder.js";
 import { HelperClient, type RpcResult, type RpcMethod } from "./helper/helperClient.js";
@@ -34,6 +35,7 @@ import { Poller, type PollHelper } from "./poller.js";
 import { Redactor } from "./redact.js";
 import { fetchStaleAfterMs, parseSettings, type Settings } from "./settings.js";
 import { evaluate, nextBoundary, type Evaluation, type GlobalView } from "./stateMapping.js";
+import { actionText } from "./discovery.js";
 
 /** What the platform needs from the helper supervisor. `HelperClient` satisfies it. */
 export interface PlatformHelper extends EventEmitter, AuthHelper, PollHelper {
@@ -74,6 +76,7 @@ export class SchlagePlatform implements DynamicPlatformPlugin {
   private readonly logState = new Map<string, LockLogState>();
   private readonly auth: AuthController | null = null;
   private readonly poller: Poller | null = null;
+  readonly commands: CommandController | null = null;
   private readonly now: () => number;
   private helperValue: PlatformHelper | null = null;
   private fetchOrderValue = new FetchOrder();
@@ -111,7 +114,10 @@ export class SchlagePlatform implements DynamicPlatformPlugin {
         now: this.now,
         random,
         onSignedInChange: (signedIn) => {
-          if (signedIn) this.poller?.kick();
+          if (signedIn) {
+            this.poller?.kick();
+            this.commands?.pump();
+          }
           this.reevaluate();
         },
       });
@@ -121,10 +127,38 @@ export class SchlagePlatform implements DynamicPlatformPlugin {
         now: this.now,
         random,
         helper: () => (this.helperReady ? this.helperValue : null),
-        canRead: () => this.helperReady && (this.auth?.signedIn ?? false),
-        onResult: (result, generation) => this.onList(result, generation),
+        canRead: () => this.helperReady && (this.auth?.signedIn ?? false) && !(this.commands?.pollingPaused ?? false),
+        readTicket: () => this.commands?.readTicket() ?? 0,
+        onResult: (result, generation, ticket) => {
+          this.onList(result, generation);
+          this.commands?.observe(result, generation, ticket);
+        },
         onAuthFailure: (err) => this.auth?.readFailed(err) ?? false,
         onSettled: () => this.reevaluate(),
+      });
+      this.commands = new CommandController({
+        log: this.log,
+        now: this.now,
+        helper: () => (this.helperReady ? this.helperValue : null),
+        canCommand: () => this.helperReady && (this.auth?.signedIn ?? false),
+        record: (deviceId) => this.discovery.get(deviceId),
+        evaluate: (rec) => this.evaluateLock(rec),
+        applySnapshot: (snapshot, generation) => {
+          if (this.discovery.applyCommandSnapshot(snapshot, generation)) this.accessories.get(snapshot.deviceId)?.applySnapshot(snapshot);
+        },
+        applyList: (result, generation) => this.onList(result, generation),
+        onReadFailure: (err) => void this.auth?.readFailed(err),
+        changed: () => this.reevaluate(),
+        ended: (deviceId) => {
+          const rec = this.discovery.get(deviceId);
+          if (rec) this.markLogged(rec);
+          this.accessories.get(deviceId)?.resyncTarget();
+        },
+        resumePolling: (readNow) => {
+          if (!this.poller?.running) return;
+          if (readNow) this.poller.kick();
+          else this.poller.resume();
+        },
       });
     }
 
@@ -150,13 +184,14 @@ export class SchlagePlatform implements DynamicPlatformPlugin {
       const acc = this.accessories.get(rec.deviceId);
       if (acc) this.log.info(`${rec.logId} is "${acc.accessory.displayName}" in HomeKit.`);
     }
-    this.log.info("Read-only version: lock state and battery are shown; lock and unlock requests are refused.");
+    this.log.info("Lock requests from HomeKit are sent for supported locks; unlock requests are refused in this version.");
     void this.startHelper(0);
   }
 
   private shutdown(): void {
     this.stopped = true;
     this.poller?.stop();
+    this.commands?.stop();
     this.auth?.stop();
     if (this.boundaryTimer) clearTimeout(this.boundaryTimer);
     if (this.retryTimer) clearTimeout(this.retryTimer);
@@ -213,6 +248,10 @@ export class SchlagePlatform implements DynamicPlatformPlugin {
       : new HelperClient({ launch: env.launch, log: this.log, fetchOrder: this.fetchOrderValue, redactor: this.redactor });
     this.helperValue = helper;
 
+    helper.on("settled", (e: { method?: string }) => {
+      // The command worker is free only once set_locked really settled (D11 guard).
+      if (helper === this.helperValue && e.method === "set_locked") this.commands?.pump();
+    });
     helper.on("ready", () => {
       if (helper !== this.helperValue || this.stopped) return;
       this.helperReady = true;
@@ -289,7 +328,7 @@ export class SchlagePlatform implements DynamicPlatformPlugin {
       deviceId: rec.deviceId,
       log: this.log,
       evaluate: () => this.evaluateLock(rec),
-      now: this.now,
+      onSet: (target) => this.commands?.handleSet(rec.deviceId, target) ?? Promise.reject(new Error("not configured")),
     });
     this.accessories.set(rec.deviceId, lock);
     if (rec.snapshot) lock.applySnapshot(rec.snapshot);
@@ -331,10 +370,24 @@ export class SchlagePlatform implements DynamicPlatformPlugin {
     }
   }
 
+  /**
+   * The command controller logged this lock's outcome: take its current state
+   * as logged, so the next evaluation does not repeat it. A No Response state
+   * is left alone, so "available" is still logged when it comes back.
+   */
+  private markLogged(rec: LockRecord): void {
+    const prev = this.logState.get(rec.deviceId);
+    const ev = this.evaluateLock(rec);
+    if (prev === undefined || prev.unavailable !== null || ev.unavailable !== null) return;
+    this.logState.set(rec.deviceId, { unavailable: null, uncertain: ev.uncertain, current: ev.current });
+  }
+
   private logTransition(rec: LockRecord, ev: Evaluation): void {
     const prev = this.logState.get(rec.deviceId) ?? { unavailable: "start", uncertain: null, current: null };
     const next: LockLogState = { unavailable: ev.unavailable, uncertain: ev.uncertain, current: ev.current };
     this.logState.set(rec.deviceId, next);
+    // A command (or its unknown outcome) is logged by the command controller.
+    if (this.commands?.owns(rec.deviceId) && next.unavailable === null) return;
     if (next.unavailable !== null) {
       // The start-up state is No Response already; log only real changes.
       if (prev.unavailable === null) this.log.info(`${rec.logId}: No Response (${next.unavailable.replace(/_/g, " ")}).`);
@@ -342,7 +395,7 @@ export class SchlagePlatform implements DynamicPlatformPlugin {
     }
     const state = (next.current ?? "unknown").toUpperCase();
     const why = next.uncertain ? ` (${next.uncertain.replace(/_/g, " ")})` : "";
-    const action = rec.snapshot ? `; last action: ${rec.snapshot.lastActionKind}` : "";
+    const action = rec.snapshot ? `; last action: ${actionText(rec.actionKind)}` : "";
     if (prev.unavailable !== null) {
       this.log.info(`${rec.logId}: available, ${state}${why} (reported by the Schlage cloud${action}).`);
     } else if (prev.current !== next.current || prev.uncertain !== next.uncertain) {

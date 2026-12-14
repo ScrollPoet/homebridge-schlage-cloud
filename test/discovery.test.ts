@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { Discovery, FALLBACK_NAME, homeKitName, isLockContext, MISSING_WARN_MS, PERSIST_SEEN_MS } from "../src/discovery.js";
+import {
+  actionText, Discovery, FALLBACK_NAME, homeKitName, isLockContext, MISSING_WARN_MS, PERSIST_SEEN_MS, rememberedActionKind,
+} from "../src/discovery.js";
 import { FetchOrder } from "../src/helper/fetchOrder.js";
 import type { ListLocksResult, LockSnapshot } from "../src/helper/protocol.js";
 import { logId } from "../src/ids.js";
@@ -217,5 +219,50 @@ describe("homeKitName", () => {
     expect(homeKitName("🚪")).toBe(FALLBACK_NAME);
     expect(homeKitName("")).toBe(FALLBACK_NAME);
     expect(homeKitName("x".repeat(100))).toHaveLength(64);
+  });
+});
+
+describe("last action memory (E7)", () => {
+  it("a cloud query does not overwrite the last real action while the state is unchanged", () => {
+    d.applyList(list({ lockState: "locked", lastActionKind: "keypad" }), 1);
+    expect(d.get(ID_A)?.actionKind).toBe("keypad");
+    d.applyList(list({ lockState: "locked", lastActionKind: "cloud_query" }), 1);
+    expect(d.get(ID_A)?.actionKind).toBe("keypad");
+    d.applyList(list({ lockState: "locked", lastActionKind: "cloud_query" }), 1);
+    expect(d.get(ID_A)?.actionKind).toBe("keypad");
+  });
+
+  it("a cloud query that comes with a state change means the cause is unknown", () => {
+    d.applyList(list({ lockState: "locked", lastActionKind: "keypad" }), 1);
+    d.applyList(list({ lockState: "unlocked", lastActionKind: "cloud_query" }), 1);
+    expect(d.get(ID_A)?.actionKind).toBe("unknown");
+  });
+
+  it("a cloud query on the first read is unknown; any real action replaces the memory", () => {
+    d.applyList(list({ lastActionKind: "cloud_query" }), 1);
+    expect(d.get(ID_A)?.actionKind).toBe("unknown");
+    d.applyList(list({ lastActionKind: "auto_lock" }), 1);
+    expect(d.get(ID_A)?.actionKind).toBe("auto_lock");
+  });
+
+  it("rememberedActionKind and actionText", () => {
+    const locked = snap({ lockState: "locked" });
+    expect(rememberedActionKind(null, "unknown", snap({ lastActionKind: "thumbturn" }))).toBe("thumbturn");
+    expect(rememberedActionKind(locked, "remote", snap({ lockState: "locked", lastActionKind: "cloud_query" }))).toBe("remote");
+    expect(rememberedActionKind(locked, "remote", snap({ lockState: "jammed", lastActionKind: "cloud_query" }))).toBe("unknown");
+    expect(actionText("auto_lock")).toBe("auto-lock");
+    expect(actionText("one_touch")).toBe("one-touch");
+    expect(actionText("cloud_query")).toBe("unknown");
+    expect(actionText("keypad")).toBe("keypad");
+  });
+
+  it("a command snapshot applies through FetchOrder like a list read", () => {
+    d.applyList(list({ lockState: "unlocked" }), 1);
+    seq += 1;
+    expect(d.applyCommandSnapshot(snap({ lockState: "locked", fetchSeq: seq }), 1)).toBe(true);
+    expect(d.get(ID_A)?.snapshot?.lockState).toBe("locked");
+    expect(d.get(ID_A)?.lastKnownTarget).toBe("secured");
+    expect(d.applyCommandSnapshot(snap({ lockState: "unlocked", fetchSeq: seq - 1 }), 1)).toBe(false); // older
+    expect(d.applyCommandSnapshot(snap({ deviceId: ID_B, fetchSeq: seq + 1 }), 1)).toBe(false); // unknown lock
   });
 });

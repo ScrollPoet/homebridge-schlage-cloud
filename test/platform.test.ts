@@ -32,8 +32,11 @@ type Reply<M extends RpcMethod> = MethodMap[M]["result"] | { fail: Pick<RpcFailu
 class FakeHelper extends EventEmitter implements PlatformHelper {
   generation = 0;
   calls: RpcMethod[] = [];
+  /** The params of every set_locked request, in order. */
+  setLockedParams: Array<MethodMap["set_locked"]["params"]> = [];
   loginReplies: Array<Reply<"login">> = [];
   list: () => Reply<"list_locks"> = () => ({ locks: [], skipped: 0, fetchSeq: 1 });
+  setLocked: () => Reply<"set_locked"> = () => ({ fail: { kind: "protocol", subkind: "unexpected" } });
   shutdowns = 0;
   fetchOrder: FetchOrder | null = null;
   private seq = 0;
@@ -59,12 +62,15 @@ class FakeHelper extends EventEmitter implements PlatformHelper {
     this.seq += 1;
     return this.seq;
   }
-  request<M extends RpcMethod>(method: M, _params: MethodMap[M]["params"]): Promise<RpcResult<M>> {
+  request<M extends RpcMethod>(method: M, params: MethodMap[M]["params"]): Promise<RpcResult<M>> {
     this.calls.push(method);
     let reply: unknown;
     if (method === "login") reply = this.loginReplies.shift() ?? {};
     else if (method === "list_locks") reply = this.list();
-    else throw new Error(`unexpected ${method}`);
+    else if (method === "set_locked") {
+      this.setLockedParams.push(params as MethodMap["set_locked"]["params"]);
+      reply = this.setLocked();
+    } else throw new Error(`unexpected ${method}`);
     const r = reply as Record<string, unknown>;
     const out = "fail" in r
       ? { ok: false, error: { ...(r.fail as object), httpStatus: null, excType: null, outcomeUnknown: false }, generation: this.generation }
@@ -116,7 +122,9 @@ function makePlatform(config: Record<string, unknown> = { platform: "SchlageClou
 function lockList(over: Parameters<typeof snap>[0] = {}, ids: string[] = [ID]): () => Reply<"list_locks"> {
   return () => {
     const fetchSeq = helper.nextSeq();
-    const locks = ids.map((deviceId) => snap({ deviceId, lastContactAt: isoAt(Date.now() - 60_000), fetchSeq, ...over }));
+    // Both clocks follow the read time, so every read shows a newer contact.
+    const contact = isoAt(Date.now() - 60_000);
+    const locks = ids.map((deviceId) => snap({ deviceId, lastContactAt: contact, connectivityUpdatedAt: contact, fetchSeq, ...over }));
     return { locks, skipped: 0, fetchSeq };
   };
 }
@@ -162,7 +170,8 @@ afterEach(async () => {
   const text = log.text();
   for (const secret of [USER, PASS, ID, ID2]) expect(text).not.toContain(secret);
   expect(api.unregistered).toEqual([]);
-  expect(helper.calls).not.toContain("set_locked");
+  // M5a: a set_locked request only ever locks, and never allows unlock.
+  for (const p of helper.setLockedParams) expect(p).toEqual({ deviceId: expect.any(String), locked: true, allowUnlock: false });
 });
 
 describe("configuration", () => {
@@ -248,20 +257,110 @@ describe("start-up and the read path", () => {
   });
 });
 
-describe("writes are refused (M4 is read-only)", () => {
-  it("refuses lock and unlock, logs at most every 10 minutes, and never calls set_locked", async () => {
+describe("HomeKit lock requests (M5a: lock only)", () => {
+  it("says at launch that unlock is refused", async () => {
+    await startedWithOneLock();
+    expect(log.at("info")).toContain("Lock requests from HomeKit are sent for supported locks; unlock requests are refused in this version.");
+    expect(log.text()).not.toContain("Read-only version");
+  });
+
+  it("refuses unlock before anything reaches the helper, logs at most every 10 minutes, and puts the target back", async () => {
     const acc = await startedWithOneLock();
     const target = lockService(acc).getCharacteristic(C.LockTargetState);
     expect(await write(target, C.LockTargetState.UNSECURED)).toEqual({ status: hap.HAPStatus.NOT_ALLOWED_IN_CURRENT_STATE });
+    expect(await write(target, C.LockTargetState.UNSECURED)).toEqual({ status: hap.HAPStatus.NOT_ALLOWED_IN_CURRENT_STATE });
+    await settle();
+    expect(target.value).toBe(C.LockTargetState.SECURED);
+    const unlockLine = `${logId(ID)}: HomeKit asked to unlock. Unlock is not available in this version; nothing was sent.`;
+    expect(log.at("info").filter((m) => m.includes("asked to unlock"))).toEqual([unlockLine]);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    await write(target, C.LockTargetState.UNSECURED);
+    expect(log.at("info").filter((m) => m.includes("asked to unlock"))).toHaveLength(2);
+    expect(helper.calls).not.toContain("set_locked");
+  });
+
+  it("locks: one set_locked, OK to HomeKit, polling paused, confirmed by the controller's own read", async () => {
+    const acc = await startedWithOneLock({ lockState: "unlocked" });
+    const lock = lockService(acc);
+    const current = lock.getCharacteristic(C.LockCurrentState);
+    const target = lock.getCharacteristic(C.LockTargetState);
+    expect(current.value).toBe(C.LockCurrentState.UNSECURED);
+    helper.setLocked = () => {
+      const r = helper.list() as MethodMap["list_locks"]["result"];
+      const pre = r.locks[0]!;
+      return { outcome: "accepted", preConnectivityUpdatedAt: pre.connectivityUpdatedAt!, preSnapshot: pre, fetchSeq: r.fetchSeq };
+    };
+    const before = helper.calls.length;
+    expect(await write(target, C.LockTargetState.SECURED)).toEqual({ ok: true });
+    await settle();
+    expect(helper.setLockedParams).toEqual([{ deviceId: ID, locked: true, allowUnlock: false }]);
+    expect(target.value).toBe(C.LockTargetState.SECURED);
+    expect(current.value).toBe(C.LockCurrentState.UNSECURED); // a request never sets current
+    expect(platform.commands?.pollingPaused).toBe(true);
+    // The lock moves; the next read (the +3 s confirmation read) sees it.
+    helper.list = lockList({ lockState: "locked", lastActionKind: "remote" });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(current.value).toBe(C.LockCurrentState.SECURED);
+    expect(target.value).toBe(C.LockTargetState.SECURED);
+    expect(platform.commands?.pollingPaused).toBe(false);
+    expect(helper.calls.slice(before)).toEqual(["set_locked", "list_locks"]); // no poll during the command, none right after
+    expect(log.at("info")).toContain(`${logId(ID)} now LOCKED (reported after HomeKit lock request; last action: remote; 3.0 s).`);
+    // The platform's own transition line is not logged twice.
+    expect(log.at("info").filter((m) => m.includes("now SECURED"))).toEqual([]);
+    // Polling resumes; there is never a second write.
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(helper.calls.filter((m) => m === "set_locked")).toHaveLength(1);
+    expect(helper.calls.filter((m) => m === "list_locks").length).toBeGreaterThan(2);
+  });
+
+  it("an unconfirmed lock times out after 30 s and the target goes back", async () => {
+    const acc = await startedWithOneLock({ lockState: "unlocked" });
+    const target = lockService(acc).getCharacteristic(C.LockTargetState);
+    helper.setLocked = () => {
+      const r = helper.list() as MethodMap["list_locks"]["result"];
+      const pre = r.locks[0]!;
+      return { outcome: "accepted", preConnectivityUpdatedAt: pre.connectivityUpdatedAt!, preSnapshot: pre, fetchSeq: r.fetchSeq };
+    };
+    expect(await write(target, C.LockTargetState.SECURED)).toEqual({ ok: true });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(target.value).toBe(C.LockTargetState.UNSECURED);
+    expect(log.at("warn").some((m) => m.startsWith(`${logId(ID)} did not confirm LOCKED within 30 s`))).toBe(true);
+    expect(helper.calls.filter((m) => m === "set_locked")).toHaveLength(1);
+  });
+
+  it("a lock that is not eligible is refused without a helper request", async () => {
+    const acc = await startedWithOneLock({ commandPolicy: "not_allowlisted" });
+    const target = lockService(acc).getCharacteristic(C.LockTargetState);
     expect(await write(target, C.LockTargetState.SECURED)).toEqual({ status: hap.HAPStatus.NOT_ALLOWED_IN_CURRENT_STATE });
     await settle();
     expect(target.value).toBe(C.LockTargetState.SECURED);
-    const refusals = log.at("info").filter((m) => m.includes("read-only and refuses"));
-    expect(refusals).toEqual([`${logId(ID)}: HomeKit asked to unlock. This version is read-only and refuses lock and unlock requests.`]);
-    await vi.advanceTimersByTimeAsync(10 * 60_000);
-    await write(target, C.LockTargetState.UNSECURED);
-    expect(log.at("info").filter((m) => m.includes("read-only and refuses"))).toHaveLength(2);
-    expect(helper.calls.filter((m) => m !== "list_locks" && m !== "login")).toEqual([]);
+    expect(helper.calls).not.toContain("set_locked");
+  });
+
+  it("a write that may have landed shows Unknown until the next read", async () => {
+    const acc = await startedWithOneLock({ lockState: "unlocked" });
+    const current = lockService(acc).getCharacteristic(C.LockCurrentState);
+    const target = lockService(acc).getCharacteristic(C.LockTargetState);
+    helper.setLocked = () => ({ fail: { kind: "cloud", subkind: null } });
+    // FakeHelper reports outcomeUnknown false; script the real HelperClient's answer instead.
+    const orig = helper.request.bind(helper);
+    helper.request = (async (method: RpcMethod, params: never) => {
+      if (method !== "set_locked") return orig(method, params);
+      helper.calls.push(method);
+      helper.setLockedParams.push(params);
+      return { ok: false, error: { kind: "cloud", subkind: null, httpStatus: 503, excType: null, outcomeUnknown: true, writeAttempted: true }, generation: helper.generation };
+    }) as typeof helper.request;
+    const pushed: unknown[] = [];
+    current.on("change", (e: { newValue: unknown }) => void pushed.push(e.newValue));
+    expect(await write(target, C.LockTargetState.SECURED)).toEqual({ status: hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE });
+    await settle();
+    expect(pushed).toEqual([C.LockCurrentState.UNKNOWN, C.LockCurrentState.UNSECURED]);
+    expect(log.at("warn")).toContain(`${logId(ID)}: lock request outcome unknown (cloud) after 0.0 s. Not retried; showing Unknown until the next fresh read.`);
+    expect(helper.calls.at(-1)).toBe("list_locks"); // a read is kicked at once
+    expect(current.value).toBe(C.LockCurrentState.UNSECURED);
+    expect(log.at("info")).toContain(`${logId(ID)} now UNSECURED (reported by the Schlage cloud after a lock request with unknown outcome; last action: thumbturn).`);
+    expect(log.at("info").filter((m) => m.includes(" now "))).toHaveLength(1); // logged once, by the controller
+    expect(helper.calls.filter((m) => m === "set_locked")).toHaveLength(1);
   });
 });
 

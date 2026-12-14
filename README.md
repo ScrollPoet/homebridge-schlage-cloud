@@ -1,6 +1,6 @@
 # homebridge-schlage-cloud
 
-> **Status: pre-alpha, read-only.** The plugin shows lock state and battery level, and refuses every lock and unlock request from HomeKit. It is not published and is not ready for general use.
+> **Status: pre-alpha, lock only.** The plugin shows lock state and battery level, and can lock supported locks from HomeKit. Unlock requests are refused in this version. It is not published and is not ready for general use.
 
 An unofficial [Homebridge](https://homebridge.io) plugin that exposes Schlage Wi-Fi locks to Apple HomeKit through the Schlage cloud. It wraps the Python library [pyschlage](https://github.com/dknowles2/pyschlage) instead of reimplementing it.
 
@@ -12,7 +12,7 @@ This project is unofficial. It is not affiliated with, endorsed by, or supported
 
 - A Homebridge dynamic platform plugin written in TypeScript. Running it as a child bridge is recommended.
 - A single long-lived Python helper process that wraps pyschlage. The plugin and the helper exchange newline-delimited JSON over standard input and output.
-- Lock state and battery level are read now. Lock and unlock commands come later, and they will be confirmed by reading the lock's state back from the cloud.
+- Lock state and battery level are read from the cloud. A lock request is sent once and confirmed only by reading the lock's state back from the cloud. Unlock comes later.
 
 ## Configuration
 
@@ -31,7 +31,7 @@ Configure the plugin in the Homebridge UI. The password field is masked. A minim
 | --- | --- | --- |
 | `pollInterval` | 30 | Seconds between cloud reads, 30 to 120. |
 | `lowBatteryThreshold` | 20 | Percent. Used only when the lock does not report its own low-battery state. |
-| `disableUnlock` | false | Refuse unlock requests. Has no effect yet: this version refuses all requests. |
+| `disableUnlock` | false | Refuse unlock requests. Has no effect yet: unlock is not available in this version. |
 | `includeHomeKitModeLocks` | false | Show locks in native HomeKit mode, read-only. They are skipped by default. |
 | `debugLogging` | false | Print the plugin's debug messages in the normal log, marked `[debug]`. |
 | `pythonPath` | (search) | Absolute path to a CPython 3.11 to 3.15 interpreter. |
@@ -42,6 +42,14 @@ What HomeKit shows:
 - **Unknown** when the lock has not been in contact with the cloud recently enough, so the cloud's state may be out of date.
 - A wrong password stops the plugin from signing in again until Homebridge restarts. It also never tries more than 3 sign-ins per hour.
 - The plugin never removes an accessory. If a lock disappears from the account, the plugin logs how to remove it in the Homebridge UI.
+
+Lock requests from HomeKit:
+
+- Only for lock types the plugin allows commands on, and only when the lock has reported to the cloud recently. Otherwise the Home app shows the request as refused, and nothing is sent.
+- The plugin checks the lock once more just before sending, sends the request once, and never retries it.
+- The Home app's target changes at once; the lock's state changes only when a later read from the cloud shows the lock locked and newly reported. If that does not happen within 30 seconds, the target goes back and the log says so. The lock may still lock later.
+- If the request may have reached the lock but the plugin cannot tell (a timeout, or the helper stopped), the lock shows **Unknown** until the next read.
+- **Unlock requests are refused** and never sent.
 
 ## Runtime download
 

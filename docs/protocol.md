@@ -16,7 +16,7 @@ The Node plugin and the Python helper talk over the helper's standard streams.
 
 Otherwise `hello` reports `"unavailable"` and every cloud method answers `backend_unavailable`.
 
-**Commands are disabled in the backend until milestone M5a.** The device-type allowlist was frozen at M2b to `be489wifi` only. A lock of that type still passes the pre-write check only if it reports `lastTalkedTime`, and even then the backend refuses the write.
+**Lock only (milestone M5a).** The device-type allowlist was frozen at M2b to `be489wifi` only. A lock of that type can be locked through `set_locked`. **Unlock is refused** in this version, whatever `allowUnlock` says: the pre-write check refuses it (row 5), and the backend refuses any write that is not a lock and any device type off the allowlist, as a second guard. The plugin also refuses unlock in Node and always sends `allowUnlock: false`.
 
 Tests drive the runtime with a synthetic backend. Separate tests check error classification against the real exception classes, with the network blocked.
 
@@ -43,7 +43,7 @@ Tests drive the runtime with a synthetic backend. Separate tests check error cla
 | `hello` | none | main | `{protocol, helperVersion, python, backend, pyschlage, loginCount}` |
 | `login` | `username` (non-empty string), `password` (non-empty string) | read | `{}` on success |
 | `list_locks` | none | read | `{locks: [snapshot…], skipped: n, fetchSeq}` |
-| `set_locked` | `deviceId` (string), `locked` (bool), `allowUnlock` (bool) | command | `{outcome, reason?, snapshot?, preLastTalkedTime?, preSnapshot?, fetchSeq}` |
+| `set_locked` | `deviceId` (string), `locked` (bool), `allowUnlock` (bool) | command | `{outcome, reason?, snapshot?, preConnectivityUpdatedAt?, preSnapshot?, fetchSeq}` |
 | `shutdown` | none | main | `{}`, then the helper exits |
 
 - **`hello`:** `backend` is `"available"` or `"unavailable"` (pyschlage not importable). `pyschlage` is the installed version or `null`. `loginCount` counts the password logins this helper process has made. `python` is the interpreter version. The helper supports CPython 3.11 through 3.15. On 3.15 the `frozenlist` dependency installs as its pure-Python wheel, because no compiled 3.15 wheel is published.
@@ -51,9 +51,9 @@ Tests drive the runtime with a synthetic backend. Separate tests check error cla
 - **`set_locked`:** `outcome` is one of:
   - `"refused"`, with `reason` from the refusal table below. No write was sent.
   - `"already"`: the fresh read already shows the target state, so no write was sent. The result carries that `snapshot`.
-  - `"accepted"`: the write returned. The result carries the pre-command `lastTalkedTime` and the snapshot taken just before the write.
+  - `"accepted"`: the write returned. The result is exactly `{outcome, preConnectivityUpdatedAt, preSnapshot, fetchSeq}`: the command clock (`connectivityUpdatedAt`) of the snapshot read just before the write, and that snapshot. `preConnectivityUpdatedAt` is never `null` (the pre-write check refuses a lock without it) and always equals `preSnapshot.connectivityUpdatedAt`.
 
-  `fetchSeq` is the sequence number of the command worker's own fresh read. The reply from the write itself is discarded and never treated as confirmation. Node confirms only from later fresh reads (plan §7), whose `fetchSeq` is higher.
+  `fetchSeq` is the sequence number of the command worker's own fresh read. The reply from the write itself is discarded and never treated as confirmation; pyschlage writes it back into the lock object, which the helper throws away. Node confirms only from later fresh reads: a read sent after the `accepted` reply that shows the target state **and** a `connectivityUpdatedAt` later than `preConnectivityUpdatedAt`. There is no retry.
 
   An **error** response to `set_locked` also carries a top-level `writeAttempted` boolean. `false` means the failure came before the write (nothing was sent to the lock). `true` means the write itself raised, so the outcome is **unknown**: it may have reached the lock. The one exception is a `protocol` error (for example `bad_params` or `worker_busy`): the main thread answers it before any worker runs, so it carries no `writeAttempted` field, and nothing was written.
 - There are no access-code methods in v1.
@@ -149,10 +149,11 @@ Each snapshot is built from a pyschlage `Lock` object and its allowlisted `get_d
 | `operatingMode` | `schlage` `homekit` `simultaneous` `unknown` `not_reported` | `Lock.operating_mode` |
 | `doorState` | `open` `closed` `faulty` `unknown` `not_reported` | `Lock.door_state` |
 | `firmwareVersion` | string ≤64 or `null` | `Lock.firmware_version` |
-| `lastActionKind` | `thumbturn` `keypad` `remote` `nfc` `one_touch` `unknown` | `Lock.lock_state_metadata.action_type` only; never the actor's name or UUID |
+| `lastActionKind` | `thumbturn` `keypad` `remote` `nfc` `one_touch` `auto_lock` `cloud_query` `unknown` | `Lock.lock_state_metadata.action_type` only; never the actor's name or UUID |
 | `lastContactAt` | UTC ISO 8601 ending `Z`, microseconds, or `null` | diagnostics `attributes.lastTalkedTime`, else `connectivityUpdated` |
 | `contactSource` | `lastTalkedTime` `connectivityUpdated` `none` | which source produced `lastContactAt` |
 | `contactStaleAfterS` | int seconds | this lock's contact-freshness threshold (see "Contact threshold") |
+| `connectivityUpdatedAt` | UTC ISO 8601 ending `Z`, microseconds, or `null` | diagnostics `connectivityUpdated` only: the **command clock**. It advances when the lock reports to the cloud. Commands and their confirmation use it; `lastContactAt` is only for display and availability. `null` when absent, unparseable, or diagnostics failed. |
 | `fetchedAt` | UTC ISO 8601 | when the cloud read returned (helper clock) |
 | `fetchSeq` | int | the read's sequence number (see Runtime) |
 
@@ -176,9 +177,11 @@ Any other pair maps to `jammed` if `is_jammed is True`, otherwise to `unknown`.
 | `virtualKey` | `remote` |
 | `AppleHomeNFC` | `nfc` |
 | `1touchLocking` | `one_touch` |
-| `deepQuery`, anything else | `unknown` |
+| `autoRelock` | `auto_lock` |
+| `deepQuery`, `periodicDeepQuery` | `cloud_query` |
+| anything else, or missing | `unknown` |
 
-`deepQuery` is the cloud polling the lock, not anyone acting on it.
+`cloud_query` is the cloud polling the lock, not anyone acting on it. It overwrites the lock's last action in the cloud, so the plugin keeps the previous real action in memory while the state is unchanged, and calls the cause unknown when a query arrives with a state change.
 
 **Timestamps.**
 - Timestamps are ISO 8601. A value without a UTC offset is **assumed to be UTC**. That's an inference; the M2b probe prints `now − lastTalkedTime` to check it.
@@ -224,12 +227,12 @@ The command worker runs these checks in this order on a snapshot from a fresh re
 | 2 | `not_a_lock` | `commandPolicy` is `not_a_lock` |
 | 3 | `read_only_type` | `commandPolicy` is `read_only` |
 | 4 | `not_allowlisted` | `commandPolicy` is anything but `eligible` (every documented form except `be489wifi`) |
-| 5 | `unlock_not_allowed` | unlock requested with `allowUnlock: false` |
+| 5 | `unlock_not_allowed` | any unlock request. In this version unlock is disabled in the helper (`UNLOCK_ENABLED = False`), so `allowUnlock: true` is refused too. |
 | 6 | `disconnected` | `connected` is not `true` |
 | 7 | `operating_mode` | mode is not `schlage` or `not_reported` (HomeKit modes and unrecognised modes are refused) |
-| 8 | `no_contact_time` | `contactSource` is not `lastTalkedTime` (confirmation needs it). A lock reporting only `connectivityUpdated` stops here until a confirmation signal is chosen and proven. |
+| 8 | `no_contact_time` | `connectivityUpdatedAt` is `null`: there is no command clock to confirm against |
 | 9 | `contact_threshold_uncalibrated` | the snapshot's `contactStaleAfterS` is not a positive integer (defensive; the mapper always sets one) |
-| 10 | `contact_stale` | contact older than the threshold, or more than 120 s in the future (clock skew) |
+| 10 | `contact_stale` | `connectivityUpdatedAt` older than the threshold, or more than 120 s in the future (clock skew) |
 
 ## Log identifiers
 

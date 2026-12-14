@@ -5,8 +5,11 @@ Every devicetypeId form documented by pyschlage 2026.11.2 (PROTOCOL.md,
 ``COMMAND_ALLOWLIST`` holds only ``be489wifi``, the one form observed on a
 real lock and personally tested. Bluetooth forms are always refused, whatever
 the allowlist says. An allowlisted type is still not commandable on its own:
-the pre-write check below needs a ``lastTalkedTime`` contact, and the backend
-refuses every write until commands are enabled.
+the pre-write check below runs on a fresh read before every write.
+
+M5a (lock-only): the command clock is ``connectivityUpdatedAt`` (decision E1),
+and every unlock is refused here whatever the caller asks
+(``UNLOCK_ENABLED = False``). The backend refuses unlock a second time.
 
 This module also derives each lock's contact-freshness threshold
 (``contact_stale_after_s``) from the check-in interval the lock reports.
@@ -167,6 +170,11 @@ class RefusalReason(StrEnum):
     UNLOCK_NOT_ALLOWED = "unlock_not_allowed"
 
 
+# M5a: unlock is refused in the helper whatever Node sends. This is one of
+# four independent unlock refusals (Node onSet, Node's allowUnlock constant,
+# this constant, the backend). M5b changes it only with Edward's decision.
+UNLOCK_ENABLED = False
+
 # Operating modes in which the Schlage cloud controls the lock. "not_reported"
 # is accepted because older locks may not report opMode at all; a reported but
 # unrecognised mode ("unknown") is refused. HomeKit modes are refused.
@@ -210,9 +218,11 @@ def command_refusal(
     """Return why a write must be refused, or None if it may proceed.
 
     Runs in the command worker on a snapshot built from a fresh read,
-    immediately before the write. The contact threshold is the snapshot's own
+    immediately before the write. Contact is judged on the snapshot's
+    ``connectivityUpdatedAt`` (the command clock) against its own
     ``contactStaleAfterS`` (derived per lock by ``contact_stale_after_s``); a
-    snapshot without a usable threshold is refused.
+    snapshot without a usable threshold is refused. Unlock is always refused
+    while ``UNLOCK_ENABLED`` is False.
     """
     if now.tzinfo is None:
         raise ValueError("now must be timezone-aware")
@@ -225,14 +235,15 @@ def command_refusal(
         return RefusalReason.READ_ONLY_TYPE
     if policy != CommandPolicy.ELIGIBLE:
         return RefusalReason.NOT_ALLOWLISTED
-    if not locked and not allow_unlock:
+    if not locked and not (UNLOCK_ENABLED and allow_unlock):
         return RefusalReason.UNLOCK_NOT_ALLOWED
     if snapshot.get("connected") is not True:
         return RefusalReason.DISCONNECTED
     if snapshot.get("operatingMode") not in COMMAND_OPERATING_MODES:
         return RefusalReason.OPERATING_MODE
-    contact = snapshot.get("lastContactAt")
-    if snapshot.get("contactSource") != "lastTalkedTime" or not isinstance(contact, str):
+    # The command clock (E1): the same timestamp Node's confirmation compares.
+    contact = snapshot.get("connectivityUpdatedAt")
+    if not isinstance(contact, str):
         return RefusalReason.NO_CONTACT_TIME
     threshold = snapshot.get("contactStaleAfterS")
     if type(threshold) is not int or threshold <= 0:

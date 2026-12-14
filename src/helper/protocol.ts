@@ -33,7 +33,10 @@ export const COMMAND_POLICIES = ["eligible", "not_allowlisted", "refused", "read
 export const BATTERY_LOW_STATES = ["normal", "low", "critical", "unknown"] as const;
 export const OPERATING_MODES = ["schlage", "homekit", "simultaneous", "unknown", "not_reported"] as const;
 export const DOOR_STATES = ["open", "closed", "faulty", "unknown", "not_reported"] as const;
-export const ACTION_KINDS = ["thumbturn", "keypad", "remote", "nfc", "one_touch", "unknown"] as const;
+/** `cloud_query`: the cloud queried the lock and nobody acted (Node keeps the previous kind; E7). */
+export const ACTION_KINDS = [
+  "thumbturn", "keypad", "remote", "nfc", "one_touch", "auto_lock", "cloud_query", "unknown",
+] as const;
 export const CONTACT_SOURCES = ["lastTalkedTime", "connectivityUpdated", "none"] as const;
 export const SET_LOCKED_OUTCOMES = ["refused", "already", "accepted"] as const;
 export const REFUSAL_REASONS = [
@@ -85,6 +88,8 @@ export interface LockSnapshot {
   lastContactAt: string | null;
   contactSource: ContactSource;
   contactStaleAfterS: number;
+  /** The command clock (E1): diagnostics `connectivityUpdated`, or null. */
+  connectivityUpdatedAt: string | null;
   fetchedAt: string;
   fetchSeq: number;
 }
@@ -107,7 +112,7 @@ export interface ListLocksResult {
 export type SetLockedResult =
   | { outcome: "refused"; reason: RefusalReason; fetchSeq: number }
   | { outcome: "already"; snapshot: LockSnapshot; fetchSeq: number }
-  | { outcome: "accepted"; preLastTalkedTime: string | null; preSnapshot: LockSnapshot; fetchSeq: number };
+  | { outcome: "accepted"; preConnectivityUpdatedAt: string; preSnapshot: LockSnapshot; fetchSeq: number };
 
 export type EmptyResult = Record<string, never>;
 
@@ -304,8 +309,8 @@ class V {
 export const SNAPSHOT_FIELDS = [
   "deviceId", "name", "modelName", "deviceType", "family", "maturity", "transportClass", "commandPolicy",
   "documentedType", "connected", "lockState", "batteryLevel", "batteryLow", "operatingMode", "doorState",
-  "firmwareVersion", "lastActionKind", "lastContactAt", "contactSource", "contactStaleAfterS", "fetchedAt",
-  "fetchSeq",
+  "firmwareVersion", "lastActionKind", "lastContactAt", "contactSource", "contactStaleAfterS",
+  "connectivityUpdatedAt", "fetchedAt", "fetchSeq",
 ] as const satisfies readonly (keyof LockSnapshot)[];
 
 const MAX_SEQ = Number.MAX_SAFE_INTEGER;
@@ -333,6 +338,7 @@ export function validateSnapshot(value: unknown, path: string): LockSnapshot {
     lastContactAt: v.isoOrNull("lastContactAt"),
     contactSource: v.oneOf("contactSource", CONTACT_SOURCES),
     contactStaleAfterS: v.int("contactStaleAfterS", 1, 10 * 24 * 3600),
+    connectivityUpdatedAt: v.isoOrNull("connectivityUpdatedAt"),
     fetchedAt: v.iso("fetchedAt"),
     fetchSeq: v.int("fetchSeq", 1, MAX_SEQ),
   };
@@ -377,11 +383,17 @@ function validateSetLocked(value: unknown): SetLockedResult {
       return { outcome: "already", snapshot, fetchSeq };
     }
     case "accepted": {
-      const v = V.object(value, "result", ["outcome", "preLastTalkedTime", "preSnapshot", "fetchSeq"]);
+      const v = V.object(value, "result", ["outcome", "preConnectivityUpdatedAt", "preSnapshot", "fetchSeq"]);
       const fetchSeq = v.int("fetchSeq", 1, MAX_SEQ);
       const preSnapshot = validateSnapshot(v.raw("preSnapshot"), "result.preSnapshot");
       if (preSnapshot.fetchSeq !== fetchSeq) throw new ResponseShapeError("result.preSnapshot.fetchSeq");
-      return { outcome: "accepted", preLastTalkedTime: v.isoOrNull("preLastTalkedTime"), preSnapshot, fetchSeq };
+      // The helper only writes after the pre-write check found a command clock,
+      // so a missing or mismatched value is a bug, not a state to confirm against.
+      const preConnectivityUpdatedAt = v.iso("preConnectivityUpdatedAt");
+      if (preSnapshot.connectivityUpdatedAt !== preConnectivityUpdatedAt) {
+        throw new ResponseShapeError("result.preConnectivityUpdatedAt");
+      }
+      return { outcome: "accepted", preConnectivityUpdatedAt, preSnapshot, fetchSeq };
     }
     default:
       throw new ResponseShapeError("result.outcome");

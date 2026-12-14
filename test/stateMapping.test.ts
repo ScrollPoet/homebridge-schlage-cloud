@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { CONTACT_SKEW_MS, contactFresh, evaluate, nextBoundary, reportedTarget, type GlobalView, type LockView } from "../src/stateMapping.js";
+import {
+  commandClockAt, commandClockFresh, CONTACT_SKEW_MS, contactFresh, evaluate, nextBoundary, reportedTarget, type GlobalView, type LockView,
+} from "../src/stateMapping.js";
 import { isoAt, snap, T0 } from "./support/snapshots.js";
 
 const G: GlobalView = { helperReady: true, signedIn: true, fetchStaleAfterMs: 120_000, lowBatteryThreshold: 20 };
@@ -12,6 +14,7 @@ function view(over: Partial<LockView> & { s?: Parameters<typeof snap>[0] } = {})
     appliedAt: NOW - 10_000,
     presence: "present",
     lastKnownTarget: "secured",
+    command: null,
     ...rest,
   };
 }
@@ -127,6 +130,54 @@ describe("helpers", () => {
     expect(nextBoundary(v2, G, NOW)).toBe(NOW + 20_001);
     const future = view({ appliedAt: NOW, s: { lastContactAt: isoAt(NOW + CONTACT_SKEW_MS + 5_000) } });
     expect(nextBoundary(future, G, NOW)).toBe(NOW + 5_000);
-    expect(nextBoundary({ snapshot: null, appliedAt: null, presence: "present", lastKnownTarget: null }, G, NOW)).toBeNull();
+    expect(nextBoundary({ snapshot: null, appliedAt: null, presence: "present", lastKnownTarget: null, command: null }, G, NOW)).toBeNull();
+  });
+});
+
+describe("command overlay (M5a, design §7–§8)", () => {
+  it("an active command shows its target and never changes current", () => {
+    const v = view({ s: { lockState: "unlocked" }, lastKnownTarget: "unsecured", command: { kind: "active", target: "secured" } });
+    expect(evaluate(v, G, NOW)).toMatchObject({ unavailable: null, uncertain: null, current: "unsecured", target: "secured" });
+  });
+
+  it("an unknown outcome shows UNKNOWN with the pre-command target", () => {
+    const v = view({ s: { lockState: "unlocked" }, lastKnownTarget: "unsecured", command: { kind: "unknown", target: "unsecured" } });
+    expect(evaluate(v, G, NOW)).toMatchObject({ unavailable: null, uncertain: "command_outcome_unknown", current: "unknown", target: "unsecured" });
+  });
+
+  it("an unknown outcome with no recorded target falls back to the last known target", () => {
+    const v = view({ lastKnownTarget: "secured", command: { kind: "unknown", target: null } });
+    expect(evaluate(v, G, NOW).target).toBe("secured");
+  });
+
+  it("unavailability wins over any overlay", () => {
+    for (const command of [{ kind: "active", target: "secured" }, { kind: "unknown", target: "secured" }] as const) {
+      expect(evaluate(view({ command, presence: "missing" }), G, NOW).unavailable).toBe("missing");
+      expect(evaluate(view({ command }), { ...G, signedIn: false }, NOW).unavailable).toBe("not_signed_in");
+    }
+  });
+
+  it("battery is unaffected by the overlay", () => {
+    const plain = evaluate(view({ s: { batteryLevel: 15 } }), G, NOW);
+    const v = view({ s: { batteryLevel: 15 }, command: { kind: "unknown", target: null } });
+    expect(evaluate(v, G, NOW)).toMatchObject({ batteryLevel: 15, lowBattery: plain.lowBattery });
+  });
+});
+
+describe("the command clock (connectivityUpdatedAt, E1)", () => {
+  it("is independent of the display clock", () => {
+    const s = snap({ lastContactAt: isoAt(NOW - 60_000), connectivityUpdatedAt: null });
+    expect(contactFresh(s, NOW)).toBe(true);
+    expect(commandClockAt(s)).toBeNull();
+    expect(commandClockFresh(s, NOW)).toBe(false);
+  });
+
+  it("is fresh up to contactStaleAfterS inclusive, and refuses future stamps beyond the skew", () => {
+    const at = (ms: number) => snap({ connectivityUpdatedAt: isoAt(ms), contactStaleAfterS: 7320 });
+    expect(commandClockFresh(at(NOW - 7_320_000), NOW)).toBe(true);
+    expect(commandClockFresh(at(NOW - 7_320_001), NOW)).toBe(false);
+    expect(commandClockFresh(at(NOW + CONTACT_SKEW_MS), NOW)).toBe(true);
+    expect(commandClockFresh(at(NOW + CONTACT_SKEW_MS + 1), NOW)).toBe(false);
+    expect(commandClockAt(at(NOW - 5))).toBe(NOW - 5);
   });
 });

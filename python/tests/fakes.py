@@ -240,10 +240,31 @@ import time  # noqa: E402
 from datetime import datetime, timedelta, timezone  # noqa: E402
 
 
+WRITE_OUTCOMES = frozenset({"apply", "never", "jam", "query"})
+SPEC_OPTIONS = frozenset({"raw_lock_state", "deep_query_minutes", "last_talked", "contact_age_s",
+                          "on_write", "confirm_delay_s"})
+
+
 class FakeBackend:
     """Synthetic cloud backend. Builds fresh FakeLock objects on every read,
-    like pyschlage's ``Schlage.locks()``, with lastTalkedTime set just before
-    the read returns. A write changes what later reads report.
+    like pyschlage's ``Schlage.locks()``.
+
+    By default each lock reports contact the way the M2b and door-experiment
+    reads showed: ``connectivityUpdated`` only, no ``lastTalkedTime``. The
+    stamp starts ``contact_age_s`` (default 5) seconds before the backend is
+    built and advances only when something happens to the lock.
+
+    Per-lock spec options (besides FakeLock field overrides):
+
+    - ``raw_lock_state``: pyschlage's raw state (default 1, locked).
+    - ``deep_query_minutes``: reported ``periodicDeepQueryTimeSetting``.
+    - ``last_talked``: also report ``lastTalkedTime`` (same value as the stamp).
+    - ``on_write``: what a write does: ``apply`` (default: target state, stamp
+      advances, ``virtualKey``), ``never`` (nothing changes), ``jam`` (jammed,
+      stamp advances) or ``query`` (stamp advances, state unchanged,
+      ``deepQuery``: the case the predicate's state half must reject).
+    - ``confirm_delay_s``: the write's effect becomes visible to reads only this
+      long after the write returns (default 0).
 
     Delays and hangs apply only on the thread they name, so a slow read worker
     can run alongside a fast command worker.
@@ -266,6 +287,9 @@ class FakeBackend:
         write_error: BaseException | None = None,
     ) -> None:
         self.specs = [dict(s) for s in (specs or [{}])]
+        for spec in self.specs:
+            if spec.get("on_write", "apply") not in WRITE_OUTCOMES:
+                raise ValueError("unknown on_write")
         self.accept_login = accept_login
         self.read_delay_s = read_delay_s
         self.hang_read = hang_read
@@ -278,6 +302,14 @@ class FakeBackend:
         self.events: list[tuple[str, str]] = []
         self.writes: list[tuple[str, bool]] = []
         self._mu = threading.Lock()
+        built = datetime.now(timezone.utc)
+        # Per-lock mutable state, kept apart from the specs.
+        self._state: list[dict[str, Any]] = [{
+            "raw": spec.get("raw_lock_state", 1),
+            "stamp": built - timedelta(seconds=spec.get("contact_age_s", 5)),
+            "action": None,
+            "pending": [],  # (visible_at, raw or None, action) changes not yet visible
+        } for spec in self.specs]
 
     def _record(self, event: str) -> None:
         with self._mu:
@@ -303,17 +335,34 @@ class FakeBackend:
             time.sleep(self.read_delay_s)
         if self.fetch_error is not None:
             raise self.fetch_error
-        talked = (datetime.now(timezone.utc) - timedelta(seconds=5)).isoformat()
+        now = datetime.now(timezone.utc)
         with self._mu:
             locks = []
-            for spec in self.specs:
-                values = dict(spec)
-                raw = values.pop("raw_lock_state", 1)
-                deep_query = values.pop("deep_query_minutes", None)
-                values.setdefault("diagnostics", diagnostics(talked, deep_query_minutes=deep_query))
-                locks.append(make_lock(raw, **values))
+            for spec, state in zip(self.specs, self._state):
+                self._apply_due(state, now)
+                values = {k: v for k, v in spec.items() if k not in SPEC_OPTIONS}
+                stamp = state["stamp"].isoformat()
+                values.setdefault("diagnostics", diagnostics(
+                    stamp if spec.get("last_talked") else None, stamp,
+                    deep_query_minutes=spec.get("deep_query_minutes")))
+                if state["action"] is not None:
+                    values.setdefault("lock_state_metadata", FakeLockStateMetadata(state["action"]))
+                locks.append(make_lock(state["raw"], **values))
         self._record("fetch_returned")
         return locks
+
+    @staticmethod
+    def _apply_due(state: dict[str, Any], now: datetime) -> None:
+        keep = []
+        for visible_at, raw, action in state["pending"]:
+            if visible_at <= now:
+                if raw is not None:
+                    state["raw"] = raw
+                state["stamp"] = visible_at
+                state["action"] = action
+            else:
+                keep.append((visible_at, raw, action))
+        state["pending"] = keep
 
     def write_locked(self, lock: object, locked: bool) -> None:
         if self.hang_write:
@@ -321,11 +370,20 @@ class FakeBackend:
         if self.write_error is not None:
             raise self.write_error
         device_id = getattr(lock, "device_id")
+        now = datetime.now(timezone.utc)
         with self._mu:
             self.writes.append((device_id, locked))
-            for spec in self.specs:
-                if spec.get("device_id", SYNTHETIC_DEVICE_ID) == device_id:
-                    spec["raw_lock_state"] = 1 if locked else 0
+            for spec, state in zip(self.specs, self._state):
+                if spec.get("device_id", SYNTHETIC_DEVICE_ID) != device_id:
+                    continue
+                outcome = spec.get("on_write", "apply")
+                visible_at = now + timedelta(seconds=spec.get("confirm_delay_s", 0.0))
+                if outcome == "apply":
+                    state["pending"].append((visible_at, 1 if locked else 0, "virtualKey"))
+                elif outcome == "jam":
+                    state["pending"].append((visible_at, 2, "virtualKey"))
+                elif outcome == "query":
+                    state["pending"].append((visible_at, None, "deepQuery"))
         # Simulate a write echo that must be ignored.
         lock.is_locked = None  # type: ignore[attr-defined]
         lock.is_jammed = None  # type: ignore[attr-defined]

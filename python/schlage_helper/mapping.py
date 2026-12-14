@@ -6,6 +6,11 @@ never read here. ``lastTalkedTime``, ``connectivityUpdated`` and
 ``periodicDeepQueryTimeSetting`` come only from ``get_diagnostics()``, which
 pyschlage itself redacts to an allowlist.
 
+Two clocks leave this module. ``lastContactAt`` (``lastTalkedTime``, else
+``connectivityUpdated``) is the display-freshness clock. ``connectivityUpdatedAt``
+is the command clock: the pre-write check and Node's confirmation predicate
+compare it, and only it (decision E1, M5a).
+
 The snapshot carries exactly ``SNAPSHOT_FIELDS``. Fields pyschlage exposes
 but the plugin does not need (MAC address, serial number, users, access
 codes, CAT) are never read, so they cannot leak.
@@ -39,19 +44,27 @@ SNAPSHOT_FIELDS = (
     "lastContactAt",
     "contactSource",
     "contactStaleAfterS",
+    "connectivityUpdatedAt",
     "fetchedAt",
     "fetchSeq",
 )
 
-# pyschlage LockStateMetadata.action_type -> protocol enum. "deepQuery" is the
-# cloud polling the lock, not an action, so it says nothing about who acted.
+# pyschlage LockStateMetadata.action_type -> protocol enum. "autoRelock" was
+# observed for the lock's own auto-lock (door experiment, 2026-12-13).
 ACTION_KINDS: dict[str, str] = {
     "thumbTurn": "thumbturn",
     "accesscode": "keypad",
     "virtualKey": "remote",
     "AppleHomeNFC": "nfc",
     "1touchLocking": "one_touch",
+    "autoRelock": "auto_lock",
 }
+
+# The cloud querying the lock: nobody acted. Reported as "cloud_query" so Node
+# can keep the previous action kind instead of overwriting it (decision E7).
+# The helper keeps no state, so the "keep the previous kind" rule lives in Node.
+CLOUD_QUERY_ACTIONS = frozenset({"deepQuery", "periodicDeepQuery"})
+CLOUD_QUERY = "cloud_query"
 
 # pyschlage enum member names -> protocol values. Enum members are read by
 # name so this module never imports pyschlage.
@@ -102,9 +115,11 @@ def battery_level(value: object) -> int | None:
 
 def action_kind(metadata: object) -> str:
     action_type = getattr(metadata, "action_type", None)
-    if isinstance(action_type, str):
-        return ACTION_KINDS.get(action_type, "unknown")
-    return "unknown"
+    if not isinstance(action_type, str):
+        return "unknown"
+    if action_type in CLOUD_QUERY_ACTIONS:
+        return CLOUD_QUERY
+    return ACTION_KINDS.get(action_type, "unknown")
 
 
 def normalize_timestamp(value: object) -> str | None:
@@ -153,6 +168,15 @@ def _contact(diag: dict[str, Any]) -> tuple[str | None, str]:
     return None, "none"
 
 
+def connectivity_updated_at(diag: dict[str, Any]) -> str | None:
+    """The command clock: diagnostics ``connectivityUpdated``, normalized, or None.
+
+    Independent of ``lastTalkedTime``: a lock reporting both still confirms on
+    ``connectivityUpdated``, the signal the door experiment proved.
+    """
+    return normalize_timestamp(diag.get("connectivityUpdated"))
+
+
 def deep_query_minutes(diag: dict[str, Any]) -> object:
     """The lock's reported check-in interval (periodicDeepQueryTimeSetting).
 
@@ -199,6 +223,7 @@ def build_snapshot(lock: object, *, fetched_at: str, fetch_seq: int) -> dict[str
         "lastContactAt": last_contact_at,
         "contactSource": contact_source,
         "contactStaleAfterS": contact_stale_after_s(deep_query_minutes(diag)),
+        "connectivityUpdatedAt": connectivity_updated_at(diag),
         "fetchedAt": fetched_at,
         "fetchSeq": fetch_seq,
     }

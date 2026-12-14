@@ -45,7 +45,7 @@
       "disableUnlock": {
         "title": "Disable unlock",
         "type": "boolean",
-        "description": "Refuse unlock requests from HomeKit. This version refuses all lock and unlock requests anyway; the setting takes effect once commands are supported."
+        "description": "Refuse unlock requests from HomeKit. Unlock is not available in this version, so unlock requests are refused anyway; the setting takes effect once unlock is supported."
       },
       "includeHomeKitModeLocks": {
         "title": "Include locks paired directly with HomeKit",

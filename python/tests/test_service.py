@@ -88,7 +88,9 @@ def test_list_locks_snapshots_and_sequential_fetch_seq():
     assert [r["fetchSeq"] for r in results] == [1, 2, 3]
     snap = results[0]["locks"][0]
     assert snap["deviceId"] == SYNTHETIC_DEVICE_ID and snap["fetchSeq"] == 1 and results[0]["skipped"] == 0
-    assert snap["contactSource"] == "lastTalkedTime" and snap["lockState"] == "locked"
+    # The synthetic lock reports contact like the observed one: connectivityUpdated only.
+    assert snap["contactSource"] == "connectivityUpdated" and snap["lockState"] == "locked"
+    assert snap["connectivityUpdatedAt"] == snap["lastContactAt"] is not None
 
 
 def test_set_locked_during_slow_read_finishes_first(eligible):
@@ -209,10 +211,13 @@ def test_refused_when_missing_from_list(eligible):
     assert (r["outcome"], r["reason"]) == ("refused", "missing_from_list")
 
 
-def test_unlock_refused_without_allow_unlock(eligible):
-    service, out, _ = make_service()
-    r = outcome(service, out, {**SET_UNLOCK, "allowUnlock": False})["result"]
+@pytest.mark.parametrize("allow_unlock", [False, True])
+def test_unlock_is_always_refused_and_never_written(eligible, allow_unlock):
+    backend = FakeBackend([{"raw_lock_state": 1}])
+    service, out, _ = make_service(backend)
+    r = outcome(service, out, {**SET_UNLOCK, "allowUnlock": allow_unlock})["result"]
     assert (r["outcome"], r["reason"]) == ("refused", "unlock_not_allowed")
+    assert backend.writes == []
 
 
 def test_already_in_target_sends_no_write(eligible):
@@ -224,13 +229,49 @@ def test_already_in_target_sends_no_write(eligible):
 
 
 def test_accepted_reports_pre_state_and_ignores_write_echo(eligible):
-    backend = FakeBackend([{"raw_lock_state": 1}])
-    service, out, _ = make_service(backend)
-    r = outcome(service, out, SET_UNLOCK)["result"]
+    backend = FakeBackend([{"raw_lock_state": 0}])
+    service, out, log = make_service(backend)
+    r = outcome(service, out, SET_LOCK)["result"]
+    assert set(r) == {"outcome", "preConnectivityUpdatedAt", "preSnapshot", "fetchSeq"}
     assert r["outcome"] == "accepted"
-    assert r["preSnapshot"]["lockState"] == "locked"  # taken before the write; echo ignored
-    assert r["preLastTalkedTime"] == r["preSnapshot"]["lastContactAt"] is not None
-    assert backend.writes == [(SYNTHETIC_DEVICE_ID, False)]
+    assert r["preSnapshot"]["lockState"] == "unlocked"  # taken before the write; echo ignored
+    assert r["preConnectivityUpdatedAt"] == r["preSnapshot"]["connectivityUpdatedAt"] is not None
+    assert r["preSnapshot"]["fetchSeq"] == r["fetchSeq"]
+    assert backend.writes == [(SYNTHETIC_DEVICE_ID, True)]
+    # The fake's echo blanks the object's state; it must reach no output at all.
+    time.sleep(0.05)
+    assert '"lockState":"unknown"' not in out.text() + log.text()
+
+
+def test_each_command_writes_exactly_once(eligible):
+    backend = FakeBackend([{"raw_lock_state": 0, "on_write": "never"}])
+    service, out, _ = make_service(backend)
+    for i in range(3):
+        assert outcome(service, out, SET_LOCK, request_id=f"c{i}")["result"]["outcome"] == "accepted"
+    assert backend.writes == [(SYNTHETIC_DEVICE_ID, True)] * 3
+
+
+@pytest.mark.parametrize(("guard", "reason"), [
+    ("unlock", "unlock_not_allowed"),
+    ("type", "not_allowlisted"),
+])
+def test_backend_guard_refusal_means_nothing_was_sent(eligible, monkeypatch, guard, reason):
+    # Reachable only if the policy check were bypassed: the backend's own guard
+    # raises before touching the lock, so the result is a refusal, not unknown.
+    from schlage_helper import backend as backend_mod
+    from schlage_helper import service as service_mod
+
+    backend = FakeBackend([{"raw_lock_state": 0}])
+    error = backend_mod.UnlockDisabledError if guard == "unlock" else backend_mod.CommandsDisabledError
+
+    def raising(lock, locked):
+        raise error("guard")
+
+    backend.write_locked = raising
+    monkeypatch.setattr(service_mod, "command_refusal", lambda *a, **k: None)
+    service, out, _ = make_service(backend)
+    resp = outcome(service, out, SET_LOCK)
+    assert resp["ok"] is True and (resp["result"]["outcome"], resp["result"]["reason"]) == ("refused", reason)
 
 
 def test_write_error_says_write_attempted(eligible):
@@ -321,3 +362,37 @@ def test_shutdown_is_last_line_and_late_worker_reply_is_dropped():
     assert [obj["id"] for _, obj in out.lines] == ["bye"]
     events = [json.loads(line)["event"] for line in log.text().splitlines()]
     assert "response_dropped_after_shutdown" in events
+
+
+def test_fake_write_outcomes_drive_later_reads(eligible):
+    """The synthetic lock behaves like the door experiment: state and contact
+    stamp change together, only after the write and only when visible."""
+    specs = [
+        {"device_id": "00000000-0000-4000-8000-00000000a001", "raw_lock_state": 0, "confirm_delay_s": 0.3},
+        {"device_id": "00000000-0000-4000-8000-00000000a002", "raw_lock_state": 0, "on_write": "query"},
+        {"device_id": "00000000-0000-4000-8000-00000000a003", "raw_lock_state": 0, "on_write": "jam"},
+        {"device_id": "00000000-0000-4000-8000-00000000a004", "raw_lock_state": 0, "on_write": "never"},
+    ]
+    backend = FakeBackend(specs)
+    service, out, _ = make_service(backend)
+    pre = {}
+    for spec in specs:
+        r = outcome(service, out, {**SET_LOCK, "deviceId": spec["device_id"]}, request_id=spec["device_id"])
+        pre[spec["device_id"]] = r["result"]["preConnectivityUpdatedAt"]
+
+    def read(request_id):
+        send(service, {"id": request_id, "method": "list_locks"})
+        out.wait(len(out.lines) + 1)
+        return {s["deviceId"]: s for s in out.by_id(request_id)["result"]["locks"]}
+
+    early = read("early")
+    late_id, query_id, jam_id, never_id = (s["device_id"] for s in specs)
+    assert early[late_id]["lockState"] == "unlocked" and early[late_id]["connectivityUpdatedAt"] == pre[late_id]
+    assert early[query_id]["lockState"] == "unlocked" and early[query_id]["connectivityUpdatedAt"] > pre[query_id]
+    assert early[query_id]["lastActionKind"] == "cloud_query"
+    assert early[jam_id]["lockState"] == "jammed" and early[jam_id]["connectivityUpdatedAt"] > pre[jam_id]
+    assert early[never_id]["lockState"] == "unlocked" and early[never_id]["connectivityUpdatedAt"] == pre[never_id]
+    time.sleep(0.35)
+    late = read("late")
+    assert late[late_id]["lockState"] == "locked" and late[late_id]["connectivityUpdatedAt"] > pre[late_id]
+    assert late[late_id]["lastActionKind"] == "remote"

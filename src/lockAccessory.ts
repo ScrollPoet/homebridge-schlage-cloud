@@ -8,22 +8,22 @@
  * - Changes are pushed with `updateCharacteristic`: the value, or a
  *   `HapStatusError` when a characteristic becomes unavailable. Unchanged
  *   answers are not pushed again.
- * - **This version is read-only (M4, C6).** `LockTargetState` stays the
- *   standard writable characteristic, but every write is refused with
- *   NOT_ALLOWED_IN_CURRENT_STATE before anything reaches the helper, and the
- *   target is pushed back so the Home app does not stay on the request.
+ * - Writes to `LockTargetState` go to the command controller (M5a, lock
+ *   only). Its `CommandError` becomes the matching HAP status; after a
+ *   refusal, and whenever a command ends, the target is pushed back in step
+ *   with the evaluation so the Home app does not stay on the request.
  */
 import type { API, Characteristic, CharacteristicValue, PlatformAccessory, Service, WithUUID } from "homebridge";
+import { CommandError, type CommandStatus } from "./commandController.js";
 import type { LockSnapshot } from "./helper/protocol.js";
 import { serialNumber } from "./ids.js";
 import type { Logger } from "./logger.js";
-import type { Answer, Evaluation } from "./stateMapping.js";
+import type { Answer, Evaluation, TargetState } from "./stateMapping.js";
 
 export const MANUFACTURER = "Schlage";
 export const FALLBACK_MODEL = "Schlage lock";
 /** HAP's FirmwareRevision form: x[.y[.z]], digits only. */
 const FIRMWARE_RE = /^\d+(?:\.\d+){0,2}$/;
-export const WRITE_REFUSED_LOG_MS = 10 * 60_000;
 
 type CharType = WithUUID<new () => Characteristic>;
 
@@ -35,26 +35,24 @@ export interface LockAccessoryOptions {
   log: Logger;
   /** The current evaluation for this lock. */
   evaluate: () => Evaluation;
-  now?: () => number;
+  /** A HomeKit write of LockTargetState (null: not a valid target). Throws `CommandError`. */
+  onSet: (target: TargetState | null) => Promise<void>;
 }
 
 export class LockAccessory {
   private readonly api: API;
   readonly accessory: PlatformAccessory;
   private readonly log: Logger;
-  private readonly now: () => number;
   private readonly lock: Service;
   private battery: Service | undefined;
   /** What was last pushed, per characteristic UUID: a value, or "error". */
   private readonly pushed = new Map<string, CharacteristicValue | "error">();
-  private lastWriteLogAt: number | null = null;
   private firmwareWarned = false;
 
   constructor(private readonly opts: LockAccessoryOptions) {
     this.api = opts.api;
     this.accessory = opts.accessory;
     this.log = opts.log;
-    this.now = opts.now ?? Date.now;
     const { Service: S, Characteristic: C } = this.api.hap;
 
     const info = this.accessory.getService(S.AccessoryInformation) ?? this.accessory.addService(S.AccessoryInformation);
@@ -66,7 +64,7 @@ export class LockAccessory {
     this.lock.getCharacteristic(C.LockCurrentState).onGet(() => this.answer(C.LockCurrentState));
     this.lock.getCharacteristic(C.LockTargetState)
       .onGet(() => this.answer(C.LockTargetState))
-      .onSet((value) => this.refuseWrite(value));
+      .onSet((value) => this.handleWrite(value));
 
     const cachedBattery = this.accessory.getService(S.Battery);
     if (cachedBattery) this.wireBattery(cachedBattery);
@@ -133,20 +131,30 @@ export class LockAccessory {
     return v;
   }
 
-  private refuseWrite(value: CharacteristicValue): never {
+  private async handleWrite(value: CharacteristicValue): Promise<void> {
     const { Characteristic: C, HapStatusError, HAPStatus } = this.api.hap;
-    const now = this.now();
-    if (this.lastWriteLogAt === null || now - this.lastWriteLogAt >= WRITE_REFUSED_LOG_MS) {
-      this.lastWriteLogAt = now;
-      const what = value === C.LockTargetState.SECURED ? "lock" : "unlock";
-      this.log.info(`${this.opts.logId}: HomeKit asked to ${what}. This version is read-only and refuses lock and unlock requests.`);
+    const T = C.LockTargetState;
+    const target: TargetState | null = value === T.SECURED ? "secured" : value === T.UNSECURED ? "unsecured" : null;
+    try {
+      await this.opts.onSet(target);
+    } catch (err) {
+      this.resyncTarget();
+      const status: CommandStatus = err instanceof CommandError ? err.status : "communication";
+      throw new HapStatusError(
+        status === "not_allowed" ? HAPStatus.NOT_ALLOWED_IN_CURRENT_STATE
+          : status === "invalid" ? HAPStatus.INVALID_VALUE_IN_REQUEST
+          : HAPStatus.SERVICE_COMMUNICATION_FAILURE,
+      );
     }
-    // Put the target back once HAP-NodeJS has answered the write.
+  }
+
+  /** Push the target again from the evaluation, after HAP-NodeJS has finished the current write. */
+  resyncTarget(): void {
+    const { Characteristic: C } = this.api.hap;
     setImmediate(() => {
       this.pushed.delete(C.LockTargetState.UUID);
       this.refresh();
     });
-    throw new HapStatusError(HAPStatus.NOT_ALLOWED_IN_CURRENT_STATE);
   }
 
   private currentValue(ev: Evaluation): Answer<number> {

@@ -11,10 +11,16 @@ pyschlage is imported only inside ``load_backend()`` and the backend's
 methods, never at module import, so the helper's own modules stay importable
 (and testable) without any cloud library installed.
 
-Commands are disabled in the backend until milestone M5a: ``write_locked``
-raises ``CommandsDisabledError`` without touching the lock object. The
-service never reaches it today, because the device-type allowlist is empty
-and every ``set_locked`` is refused before the write.
+M5a (lock-only): ``write_locked`` locks, and nothing else.
+
+- ``locked=False`` raises ``UnlockDisabledError`` before touching the object.
+  The policy already refuses every unlock; this is the second helper layer.
+- A device type outside ``policy.COMMAND_ALLOWLIST`` raises
+  ``CommandsDisabledError`` before touching the object. The only allowlisted
+  type, ``be489wifi``, takes pyschlage's Wi-Fi path: one
+  ``PUT devices/{id}`` with ``{"attributes": {"lockState": 1}}``.
+- ``lock.lock()`` is called exactly once. pyschlage writes the PUT reply back
+  into the object; the service discards the object without reading it.
 """
 
 from __future__ import annotations
@@ -27,8 +33,9 @@ class Backend(Protocol):
     """What the service needs from a cloud backend.
 
     ``fetch_locks`` makes one cloud read and returns fresh Lock-like objects
-    (see mapping.py). ``write_locked`` calls ``lock()`` or ``unlock()`` on one
-    of those objects; whatever the write reports back is ignored.
+    (see mapping.py). ``write_locked`` calls ``lock()`` on one of those
+    objects (M5a: never ``unlock()``); whatever the write reports back is
+    ignored.
     """
 
     available: bool
@@ -42,7 +49,11 @@ class Backend(Protocol):
 
 
 class CommandsDisabledError(RuntimeError):
-    """Raised by PyschlageBackend.write_locked until commands are enabled (M5a)."""
+    """Raised by PyschlageBackend.write_locked for a device type outside the allowlist."""
+
+
+class UnlockDisabledError(RuntimeError):
+    """Raised by PyschlageBackend.write_locked for any unlock (M5a). Nothing is sent."""
 
 
 class UnavailableBackend:
@@ -64,7 +75,7 @@ class UnavailableBackend:
 
 
 class PyschlageBackend:
-    """Thin adapter over pyschlage's synchronous API. Read-only until M5a.
+    """Thin adapter over pyschlage's synchronous API. Lock-only commands (M5a).
 
     - ``login``: ``Auth(username, password)``, then an explicit
       ``authenticate()``, then a new ``Schlage`` client. The previous client
@@ -94,7 +105,15 @@ class PyschlageBackend:
         return list(self._api.locks())  # type: ignore[attr-defined]
 
     def write_locked(self, lock: object, locked: bool) -> None:
-        raise CommandsDisabledError("lock and unlock commands are disabled until M5a")
+        from .policy import COMMAND_ALLOWLIST
+
+        if locked is not True:
+            raise UnlockDisabledError("unlock is not available in this version")
+        device_type = getattr(lock, "device_type", None)
+        normalized = device_type.strip().lower() if isinstance(device_type, str) else ""
+        if normalized not in COMMAND_ALLOWLIST:
+            raise CommandsDisabledError("device type is not allowlisted for commands")
+        lock.lock()  # type: ignore[attr-defined]
 
 
 def installed_version(distribution: str) -> str | None:

@@ -19,7 +19,7 @@ from pyschlage.exceptions import NotAuthenticatedError, NotAuthorizedError
 
 from schlage_helper import backend as backend_mod
 from schlage_helper import policy
-from schlage_helper.backend import CommandsDisabledError, PyschlageBackend, load_backend
+from schlage_helper.backend import CommandsDisabledError, PyschlageBackend, UnlockDisabledError, load_backend
 from schlage_helper.service import Service
 
 
@@ -116,20 +116,169 @@ def test_failed_relogin_keeps_the_previous_client(recorder):
     assert len(backend.fetch_locks()) == 1
 
 
-def test_write_is_disabled_and_never_touches_the_lock():
-    class Lock:
-        touched = False
+class TouchLock:
+    """Records which pyschlage write methods were called."""
 
-        def lock(self):
-            Lock.touched = True
+    def __init__(self, device_type="be489wifi"):
+        self.device_type = device_type
+        self.calls: list[str] = []
 
-        def unlock(self):
-            Lock.touched = True
+    def lock(self):
+        self.calls.append("lock")
 
-    for locked in (True, False):
-        with pytest.raises(CommandsDisabledError):
-            PyschlageBackend("x").write_locked(Lock(), locked)
-    assert Lock.touched is False
+    def unlock(self):
+        self.calls.append("unlock")
+
+    def _toggle(self, *_):
+        self.calls.append("_toggle")
+
+    def _put_attributes(self, *_):
+        self.calls.append("_put_attributes")
+
+
+def test_unlock_is_refused_and_never_touches_the_lock():
+    lock = TouchLock()
+    with pytest.raises(UnlockDisabledError):
+        PyschlageBackend("x").write_locked(lock, False)
+    assert lock.calls == []
+
+
+@pytest.mark.parametrize("locked", [0, 1, None, "true"])
+def test_only_a_real_true_locks(locked):
+    # Anything but the bool True is treated as "not a lock request".
+    lock = TouchLock()
+    with pytest.raises(UnlockDisabledError):
+        PyschlageBackend("x").write_locked(lock, locked)
+    assert lock.calls == []
+
+
+@pytest.mark.parametrize("device_type", ["be489wb", "be499wifi", "be489ble2", "be489", "", None])
+def test_non_allowlisted_type_is_refused_and_never_touched(device_type):
+    lock = TouchLock(device_type)
+    with pytest.raises(CommandsDisabledError):
+        PyschlageBackend("x").write_locked(lock, True)
+    assert lock.calls == []
+
+
+def test_lock_calls_lock_exactly_once():
+    lock = TouchLock(" BE489WIFI ")  # matching ignores case and surrounding space, like the policy
+    PyschlageBackend("x").write_locked(lock, True)
+    assert lock.calls == ["lock"]
+
+
+# ---- The real pyschlage write path, transport recorded, network blocked ----
+
+def synthetic_lock_json(lock_state: int) -> dict:
+    """A minimal lock document in the cloud's shape. Every value is invented."""
+    return {
+        "deviceId": SYNTHETIC_DEVICE_ID,
+        "name": "Synthetic Front Door",
+        "modelName": "BE000XX0 000",
+        "devicetypeId": "be489wifi",
+        "connected": True,
+        "connectivityUpdated": "2026-12-12T19:59:00.000Z",
+        "lastUpdated": "2026-12-12T19:59:00.000Z",
+        "CAT": PLANTED[0],
+        "users": [],
+        "attributes": {
+            "lockState": lock_state,
+            "batteryLevel": 87,
+            "mainFirmwareVersion": "10.00.00000000",
+            "periodicDeepQueryTimeSetting": 60,
+            "lockStateMetadata": {"actionType": "thumbTurn", "UUID": None, "name": None},
+        },
+    }
+
+
+class Transport:
+    """Replaces requests.request inside pyschlage.auth: records every call and
+    answers with a canned reply. Nothing reaches a socket (and the network
+    block would refuse it if it did)."""
+
+    def __init__(self, reply: dict, status: int = 200):
+        self.calls: list[dict] = []
+        self.reply = reply
+        self.status = status
+
+    def __call__(self, method, url, **kwargs):
+        import requests
+
+        self.calls.append({"method": method, "url": url, **kwargs})
+        resp = requests.Response()
+        resp.status_code = self.status
+        resp._content = json.dumps(self.reply).encode()
+        resp.headers["Content-Type"] = "application/json"
+        resp.url = url
+        return resp
+
+
+@pytest.fixture
+def real_lock(monkeypatch):
+    """A real pyschlage Lock on a real (never authenticated) Auth, with the
+    HTTP transport replaced. The reply plants an echo: a JAMMED state that
+    the lock never reported to a read."""
+    import pyschlage.auth
+    from pyschlage.lock import Lock
+
+    transport = Transport(reply=synthetic_lock_json(lock_state=2))
+    monkeypatch.setattr(pyschlage.auth.requests, "request", transport)
+    auth = pyschlage.Auth(PLANTED_EMAIL, PLANTED_PASSWORD)
+    lock = Lock.from_json(auth, synthetic_lock_json(lock_state=0))
+    return lock, transport
+
+
+def test_real_lock_sends_exactly_one_put(real_lock):
+    lock, transport = real_lock
+    assert lock.is_locked is False
+    PyschlageBackend("x").write_locked(lock, True)
+    assert len(transport.calls) == 1, transport.calls
+    call = transport.calls[0]
+    assert call["method"] == "put"
+    assert call["url"].endswith(f"/devices/{SYNTHETIC_DEVICE_ID}")
+    assert call["json"] == {"attributes": {"lockState": 1}}
+    assert call["timeout"] == 60
+    assert "params" not in call
+    # pyschlage wrote the PUT reply back into the object: this is why the
+    # service must never read it.
+    assert lock.is_jammed is True
+
+
+def test_real_lock_failure_is_not_retried(real_lock):
+    from pyschlage.exceptions import UnknownError
+
+    lock, transport = real_lock
+    transport.status = 503
+    with pytest.raises(UnknownError):
+        PyschlageBackend("x").write_locked(lock, True)
+    assert len(transport.calls) == 1
+
+
+def test_real_unlock_sends_nothing(real_lock):
+    lock, transport = real_lock
+    with pytest.raises(UnlockDisabledError):
+        PyschlageBackend("x").write_locked(lock, False)
+    assert transport.calls == []
+
+
+def test_service_discards_the_put_reply(real_lock, recorder, monkeypatch):
+    lock, transport = real_lock
+    recorder.locks = [lock]
+    out, log = Capture(), Capture()
+    service = Service(load_backend(), out, log, clock=lambda: datetime(2026, 12, 12, 20, 0, tzinfo=timezone.utc))
+    service.handle_line(json.dumps({"id": 1, "method": "login", "params": {
+        "username": PLANTED_EMAIL, "password": PLANTED_PASSWORD}}).encode())
+    out.wait(1)
+    service.handle_line(json.dumps({"id": 2, "method": "set_locked", "params": {
+        "deviceId": SYNTHETIC_DEVICE_ID, "locked": True, "allowUnlock": False}}).encode())
+    resp = out.wait(2)[1]
+    assert resp["id"] == 2 and resp["result"]["outcome"] == "accepted", resp
+    assert resp["result"]["preSnapshot"]["lockState"] == "unlocked"
+    assert resp["result"]["preConnectivityUpdatedAt"] == "2026-12-12T19:59:00.000000Z"
+    assert [c["method"] for c in transport.calls] == ["put"]
+    time.sleep(0.05)
+    assert "jammed" not in out.text and "jammed" not in log.text
+    for planted in PLANTED:
+        assert planted not in out.text and planted not in log.text
 
 
 class Capture(io.TextIOBase):
@@ -151,7 +300,7 @@ class Capture(io.TextIOBase):
             return list(self.lines)
 
 
-def test_service_with_real_backend_reads_and_refuses_every_command(recorder, monkeypatch):
+def test_service_with_real_backend_locks_and_refuses_unlock(recorder, monkeypatch):
     # The M2b owner read, synthetically: allowlisted be489wifi, connected, no
     # opMode, contact only from connectivityUpdated (no lastTalkedTime).
     assert policy.COMMAND_ALLOWLIST == frozenset({"be489wifi"})
@@ -177,9 +326,9 @@ def test_service_with_real_backend_reads_and_refuses_every_command(recorder, mon
     snap = by_id[2]["result"]["locks"][0]
     assert (snap["commandPolicy"], snap["contactSource"], snap["contactStaleAfterS"]) == (
         "eligible", "connectivityUpdated", 7320)
-    for i in (3, 4):
-        assert (by_id[i]["result"]["outcome"], by_id[i]["result"]["reason"]) == ("refused", "no_contact_time")
-    assert writes == []
+    assert by_id[3]["result"]["outcome"] == "accepted"
+    assert (by_id[4]["result"]["outcome"], by_id[4]["result"]["reason"]) == ("refused", "unlock_not_allowed")
+    assert writes == [True]
     time.sleep(0.05)
     for planted in PLANTED:
         assert planted not in out.text and planted not in log.text

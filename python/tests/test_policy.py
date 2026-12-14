@@ -150,12 +150,15 @@ NOW = datetime(2026, 12, 12, 20, 0, 0, tzinfo=timezone.utc)
 
 
 def snap(**overrides):
+    # The command clock is connectivityUpdatedAt (E1). lastContactAt and
+    # contactSource are the display clock; the pre-write check ignores them.
     base = {
         "commandPolicy": "eligible",
         "connected": True,
         "operatingMode": "schlage",
         "lastContactAt": "2026-12-12T19:59:00.000000Z",
-        "contactSource": "lastTalkedTime",
+        "contactSource": "connectivityUpdated",
+        "connectivityUpdatedAt": "2026-12-12T19:59:00.000000Z",
         "contactStaleAfterS": 300,
     }
     base.update(overrides)
@@ -181,7 +184,8 @@ def test_every_documented_type_maps_to_its_refusal(device_type):
 
 CASES = [
     (snap(), {}, None),
-    (snap(), {"locked": False, "allow_unlock": True}, None),
+    # M5a: unlock is refused whatever allowUnlock says (UNLOCK_ENABLED False).
+    (snap(), {"locked": False, "allow_unlock": True}, RefusalReason.UNLOCK_NOT_ALLOWED),
     (snap(), {"locked": False, "allow_unlock": False}, RefusalReason.UNLOCK_NOT_ALLOWED),
     (snap(), {"locked": True, "allow_unlock": False}, None),
     (snap(connected=False), {}, RefusalReason.DISCONNECTED),
@@ -190,26 +194,39 @@ CASES = [
     (snap(operatingMode="simultaneous"), {}, RefusalReason.OPERATING_MODE),
     (snap(operatingMode="unknown"), {}, RefusalReason.OPERATING_MODE),
     (snap(operatingMode="not_reported"), {}, None),
-    (snap(contactSource="connectivityUpdated"), {}, RefusalReason.NO_CONTACT_TIME),
-    (snap(contactSource="none", lastContactAt=None), {}, RefusalReason.NO_CONTACT_TIME),
+    # Row 8: the command clock must be present.
+    (snap(connectivityUpdatedAt=None), {}, RefusalReason.NO_CONTACT_TIME),
+    (snap(connectivityUpdatedAt=None, contactSource="lastTalkedTime"), {}, RefusalReason.NO_CONTACT_TIME),
+    (snap(connectivityUpdatedAt=None, contactSource="none", lastContactAt=None), {}, RefusalReason.NO_CONTACT_TIME),
+    # A lock that also reports lastTalkedTime is still commandable on connectivityUpdated.
+    (snap(contactSource="lastTalkedTime"), {}, None),
+    # The display clock is not the command clock: a stale lastContactAt does not
+    # refuse, a fresh one does not rescue a stale connectivityUpdatedAt.
+    (snap(lastContactAt="2026-12-12T10:00:00.000000Z"), {}, None),
+    (snap(connectivityUpdatedAt="2026-12-12T10:00:00.000000Z"), {}, RefusalReason.CONTACT_STALE),
     (snap(contactStaleAfterS=None), {}, RefusalReason.CONTACT_THRESHOLD_UNCALIBRATED),
     (snap(contactStaleAfterS=0), {}, RefusalReason.CONTACT_THRESHOLD_UNCALIBRATED),
     (snap(contactStaleAfterS=-300), {}, RefusalReason.CONTACT_THRESHOLD_UNCALIBRATED),
     (snap(contactStaleAfterS=300.0), {}, RefusalReason.CONTACT_THRESHOLD_UNCALIBRATED),
     (snap(contactStaleAfterS=True), {}, RefusalReason.CONTACT_THRESHOLD_UNCALIBRATED),
     (snap(contactStaleAfterS="300"), {}, RefusalReason.CONTACT_THRESHOLD_UNCALIBRATED),
-    (snap(lastContactAt="2026-12-12T18:00:00.000000Z", contactStaleAfterS=7320), {}, None),
-    (snap(lastContactAt="2026-12-12T17:57:59.000000Z", contactStaleAfterS=7320), {}, RefusalReason.CONTACT_STALE),
-    (snap(lastContactAt="2026-12-12T19:54:59.000000Z"), {}, RefusalReason.CONTACT_STALE),
-    (snap(lastContactAt="2026-12-12T19:55:00.000000Z"), {}, None),
-    (snap(lastContactAt="2026-12-12T20:02:00.000000Z"), {}, None),
-    (snap(lastContactAt="2026-12-12T20:02:01.000000Z"), {}, RefusalReason.CONTACT_STALE),
+    (snap(connectivityUpdatedAt="2026-12-12T18:00:00.000000Z", contactStaleAfterS=7320), {}, None),
+    (snap(connectivityUpdatedAt="2026-12-12T17:57:59.000000Z", contactStaleAfterS=7320), {},
+     RefusalReason.CONTACT_STALE),
+    (snap(connectivityUpdatedAt="2026-12-12T19:54:59.000000Z"), {}, RefusalReason.CONTACT_STALE),
+    (snap(connectivityUpdatedAt="2026-12-12T19:55:00.000000Z"), {}, None),
+    (snap(connectivityUpdatedAt="2026-12-12T20:02:00.000000Z"), {}, None),
+    (snap(connectivityUpdatedAt="2026-12-12T20:02:01.000000Z"), {}, RefusalReason.CONTACT_STALE),
 ]
 
 
 @pytest.mark.parametrize(("s", "kwargs", "expected"), CASES)
 def test_command_refusal_cases(s, kwargs, expected):
     assert refusal(s, **kwargs) == expected
+
+
+def test_unlock_is_disabled_in_m5a():
+    assert policy.UNLOCK_ENABLED is False
 
 
 def test_refusal_order_puts_type_before_unlock():
@@ -226,14 +243,15 @@ def test_non_utc_now_is_converted():
     assert refusal(snap(), now=NOW.astimezone(plus_one)) is None
 
 
-def test_observed_lock_shape_is_refused_for_lack_of_last_talked_time():
+def test_observed_lock_shape_is_eligible_for_lock_only():
     # The M2b owner read: allowlisted type, connected, no opMode, contact only
-    # from connectivityUpdated. Commands stay off until a confirmation signal
-    # is chosen and proven (decision 2026-12-13).
+    # from connectivityUpdated. M5a (O1, E1): lock is eligible, unlock is not.
     s = snap(operatingMode="not_reported", contactSource="connectivityUpdated",
-             lastContactAt="2026-12-12T19:59:50.000000Z", contactStaleAfterS=7320)
+             lastContactAt="2026-12-12T19:59:50.000000Z",
+             connectivityUpdatedAt="2026-12-12T19:59:50.000000Z", contactStaleAfterS=7320)
     assert classify_device_type("be489wifi").command_policy == CommandPolicy.ELIGIBLE
-    assert refusal(s) == RefusalReason.NO_CONTACT_TIME
+    assert refusal(s) is None
+    assert refusal(s, locked=False, allow_unlock=True) == RefusalReason.UNLOCK_NOT_ALLOWED
 
 
 # ---- contact_stale_after_s: per-lock threshold ----

@@ -36,6 +36,7 @@ function snapshot(overrides: Record<string, unknown> = {}): Record<string, unkno
     lastContactAt: "2026-01-01T00:00:00.000000Z",
     contactSource: "connectivityUpdated",
     contactStaleAfterS: 7320,
+    connectivityUpdatedAt: "2026-01-01T00:00:00.000000Z",
     fetchedAt: "2026-01-01T00:01:00.000000Z",
     fetchSeq: 3,
     ...overrides,
@@ -156,11 +157,25 @@ describe("validateResult", () => {
   it("validates each set_locked outcome", () => {
     expect(validateResult("set_locked", { outcome: "refused", reason: "no_contact_time", fetchSeq: 3 }).outcome).toBe("refused");
     expect(validateResult("set_locked", { outcome: "already", snapshot: snapshot(), fetchSeq: 3 }).outcome).toBe("already");
-    expect(
-      validateResult("set_locked", { outcome: "accepted", preLastTalkedTime: null, preSnapshot: snapshot(), fetchSeq: 3 }).outcome,
-    ).toBe("accepted");
+    const pre = "2026-01-01T00:00:00.000000Z";
+    expect(validateResult("set_locked", { outcome: "accepted", preConnectivityUpdatedAt: pre, preSnapshot: snapshot(), fetchSeq: 3 }))
+      .toMatchObject({ outcome: "accepted", preConnectivityUpdatedAt: pre });
+    // The old field name, a missing or null clock, or one that differs from the pre-write snapshot are bugs.
+    expect(() => validateResult("set_locked", { outcome: "accepted", preLastTalkedTime: pre, preSnapshot: snapshot(), fetchSeq: 3 })).toThrow(ResponseShapeError);
+    expect(() => validateResult("set_locked", { outcome: "accepted", preConnectivityUpdatedAt: null, preSnapshot: snapshot({ connectivityUpdatedAt: null }), fetchSeq: 3 })).toThrow(ResponseShapeError);
+    expect(() => validateResult("set_locked", { outcome: "accepted", preConnectivityUpdatedAt: "2026-01-01T00:00:01.000000Z", preSnapshot: snapshot(), fetchSeq: 3 })).toThrow(ResponseShapeError);
     expect(() => validateResult("set_locked", { outcome: "refused", reason: "because", fetchSeq: 3 })).toThrow(ResponseShapeError);
     expect(() => validateResult("set_locked", { outcome: "confirmed", fetchSeq: 3 })).toThrow(ResponseShapeError);
+  });
+
+  it("knows the M5a action kinds and the command clock", () => {
+    for (const kind of ["auto_lock", "cloud_query"]) {
+      expect(validateSnapshot(snapshot({ lastActionKind: kind }), "s").lastActionKind).toBe(kind);
+    }
+    expect(validateSnapshot(snapshot({ connectivityUpdatedAt: null }), "s").connectivityUpdatedAt).toBeNull();
+    expect(() => validateSnapshot(snapshot({ connectivityUpdatedAt: "2026-01-01T00:00:00Z" }), "s")).toThrow(ResponseShapeError);
+    const { connectivityUpdatedAt: _, ...without } = snapshot();
+    expect(() => validateSnapshot(without, "s")).toThrow(ResponseShapeError);
   });
 
   it("requires empty results for login and shutdown", () => {

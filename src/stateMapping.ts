@@ -14,6 +14,16 @@
  * "Last known" is the last locked/unlocked value of any snapshot this
  * process applied. If there is none, the target is an error rather than an
  * invented value. Cached state from a previous run is never used.
+ *
+ * Command overlay (M5a, design §7). Row 1 still wins. Then:
+ *
+ * | Command state                     | Current                | Target                       |
+ * |-----------------------------------|------------------------|------------------------------|
+ * | active (queued/writing/confirming) | from the table above   | the requested target         |
+ * | unknown (error/timeout/exit)      | UNKNOWN                | pre-command target           |
+ *
+ * `LockCurrentState` is never taken from a request: only a fresh snapshot
+ * changes it.
  */
 import type { LockSnapshot } from "./helper/protocol.js";
 
@@ -29,12 +39,17 @@ export type Unavailable =
   | "fetch_stale"
   | "disconnected";
 
-export type Uncertain = "lock_state_unknown" | "contact_stale";
+export type Uncertain = "lock_state_unknown" | "contact_stale" | "command_outcome_unknown";
 export type CurrentState = "secured" | "unsecured" | "jammed" | "unknown";
 export type TargetState = "secured" | "unsecured";
 
 /** `null` means: answer with SERVICE_COMMUNICATION_FAILURE. */
 export type Answer<T> = T | null;
+
+/** Set by the command controller while a HomeKit command is in progress or its outcome is unknown. */
+export type CommandOverlay =
+  | { kind: "active"; target: TargetState }
+  | { kind: "unknown"; target: TargetState | null };
 
 export interface LockView {
   /** The last snapshot applied for this lock in this process, or null. */
@@ -43,6 +58,8 @@ export interface LockView {
   appliedAt: number | null;
   presence: "present" | "missing" | "homekit_mode";
   lastKnownTarget: TargetState | null;
+  /** The command overlay, or null when no command is in progress. */
+  command: CommandOverlay | null;
 }
 
 export interface GlobalView {
@@ -66,6 +83,16 @@ const UNAVAILABLE_ANSWERS = { current: null, target: null, batteryLevel: null, l
 export function evaluate(lock: LockView, global: GlobalView, now: number): Evaluation {
   const reason = unavailableReason(lock, global, now);
   if (reason !== null) return { unavailable: reason, uncertain: null, ...UNAVAILABLE_ANSWERS };
+  const base = evaluateAvailable(lock, global, now);
+  const overlay = lock.command;
+  if (overlay === null) return base;
+  if (overlay.kind === "unknown") {
+    return { ...base, uncertain: "command_outcome_unknown", current: "unknown", target: overlay.target ?? lock.lastKnownTarget };
+  }
+  return { ...base, target: overlay.target };
+}
+
+function evaluateAvailable(lock: LockView, global: GlobalView, now: number): Evaluation {
   const s = lock.snapshot as LockSnapshot; // non-null: checked by unavailableReason
 
   const batteryLevel = s.batteryLevel;
@@ -115,6 +142,26 @@ function lowBatteryAnswer(s: LockSnapshot, threshold: number): Answer<boolean> {
   if (s.batteryLow === "low" || s.batteryLow === "critical") return true;
   if (s.batteryLow === "normal") return false;
   return s.batteryLevel === null ? null : s.batteryLevel <= threshold;
+}
+
+/**
+ * Command-clock freshness (E1): `connectivityUpdatedAt` within the lock's own
+ * threshold, with the same skew allowance. The helper re-checks this on a
+ * fresh read before any write; Node's check only avoids a pointless request.
+ */
+export function commandClockFresh(s: LockSnapshot, now: number): boolean {
+  const at = commandClockAt(s);
+  if (at === null) return false;
+  const age = now - at;
+  if (age < -CONTACT_SKEW_MS) return false;
+  return Math.max(age, 0) <= s.contactStaleAfterS * 1000;
+}
+
+/** `connectivityUpdatedAt` in ms, or null. */
+export function commandClockAt(s: LockSnapshot): number | null {
+  if (s.connectivityUpdatedAt === null) return null;
+  const t = Date.parse(s.connectivityUpdatedAt);
+  return Number.isNaN(t) ? null : t;
 }
 
 /** The locked/unlocked value a snapshot reports, for `lastKnownTarget`. */
