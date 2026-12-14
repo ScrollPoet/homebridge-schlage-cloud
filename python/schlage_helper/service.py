@@ -17,6 +17,11 @@ No pyschlage Lock object outlives the request that fetched it. The command
 worker validates a lock on its own fresh read, writes, and discards the
 object and the whole fresh list, including anything the write reported back.
 The ``accepted`` result carries only the pre-write snapshot.
+
+Unlock (M5b) needs two things here: the process was started with
+``--unlock-enabled`` (``unlock_enabled``, reported in ``hello``) and the
+request says ``allowUnlock: true``. The policy checks both; the backend
+checks its own copy of the spawn flag and the request bit again.
 """
 
 from __future__ import annotations
@@ -99,8 +104,11 @@ class Service:
         log: IO[str],
         *,
         clock: Callable[[], datetime] = utc_now,
+        unlock_enabled: bool = False,
     ) -> None:
         self._backend = backend
+        # Only the bool True opts in (the --unlock-enabled spawn flag).
+        self._unlock_enabled = unlock_enabled is True
         self._out = LineWriter(out)
         self._log_out = LineWriter(log)
         self._redactor = Redactor()
@@ -123,7 +131,8 @@ class Service:
     # ---- main thread ---------------------------------------------------
     def run(self, stdin: IO[bytes]) -> int:
         self.log("info", "started", protocol=1, helper=__version__,
-                 backend="available" if self._backend.available else "unavailable")
+                 backend="available" if self._backend.available else "unavailable",
+                 unlockEnabled=self._unlock_enabled)
         while True:
             line = stdin.readline(MAX_LINE_BYTES + 1)
             if not line:
@@ -157,6 +166,7 @@ class Service:
                 backend_available=self._backend.available,
                 pyschlage_version=self._backend.pyschlage_version,
                 login_count=self._login_count,
+                unlock_enabled=self._unlock_enabled,
             )))
             return True
         if req.method == "shutdown":
@@ -261,7 +271,8 @@ class Service:
             if target is None:
                 return encode_ok(req.id, {"outcome": OUTCOME_REFUSED, "reason": REFUSED_MISSING, "fetchSeq": seq})
             snapshot = build_snapshot(target, fetched_at=fetched_at, fetch_seq=seq)
-            reason = command_refusal(snapshot, locked=locked, allow_unlock=allow_unlock, now=self._clock())
+            reason = command_refusal(snapshot, locked=locked, allow_unlock=allow_unlock,
+                                     unlock_enabled=self._unlock_enabled, now=self._clock())
         except Exception as exc:  # noqa: BLE001 - nothing was written
             return self._fail(req, classify(exc, Phase.COMMAND), writeAttempted=False)
 
@@ -273,7 +284,7 @@ class Service:
             return encode_ok(req.id, {"outcome": OUTCOME_ALREADY, "snapshot": snapshot, "fetchSeq": seq})
 
         try:
-            self._backend.write_locked(target, locked)
+            self._backend.write_locked(target, locked, allow_unlock=allow_unlock)
         except (UnlockDisabledError, CommandsDisabledError) as exc:
             # The backend's own guard, raised before it touches the lock: nothing
             # was sent. Unreachable while the policy check above holds.

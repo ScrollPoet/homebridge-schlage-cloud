@@ -22,8 +22,12 @@ export interface Settings {
   password: string;
   pollIntervalS: number;
   lowBatteryThreshold: number;
-  /** No effect until commands exist (M5); kept so it can be set beforehand (C7). */
-  disableUnlock: boolean;
+  /**
+   * Unlock from HomeKit (M5b, decision E8/F2). True only when the config has
+   * `disableUnlock: false`, the boolean. Missing, null, true or anything
+   * else keeps unlock refused. Positive, so no code handles a double negative.
+   */
+  unlockEnabled: boolean;
   includeHomeKitModeLocks: boolean;
   debugLogging: boolean;
   pythonPath: string | undefined;
@@ -49,7 +53,7 @@ export function parseSettings(raw: Readonly<Record<string, unknown>>, redactor: 
   const name = typeof raw.name === "string" && raw.name.trim() !== "" ? raw.name.trim() : DEFAULT_NAME;
   const pollIntervalS = intInRange(raw.pollInterval, "pollInterval", POLL_INTERVAL_S, "s", warnings);
   const lowBatteryThreshold = intInRange(raw.lowBatteryThreshold, "lowBatteryThreshold", LOW_BATTERY_PERCENT, "%", warnings);
-  const disableUnlock = bool(raw.disableUnlock, "disableUnlock", warnings);
+  const unlockEnabled = unlockSetting(raw.disableUnlock, warnings);
   const includeHomeKitModeLocks = bool(raw.includeHomeKitModeLocks, "includeHomeKitModeLocks", warnings);
   const debugLogging = bool(raw.debugLogging, "debugLogging", warnings);
 
@@ -72,7 +76,7 @@ export function parseSettings(raw: Readonly<Record<string, unknown>>, redactor: 
     ok: true,
     settings: {
       name, username, password, pollIntervalS, lowBatteryThreshold,
-      disableUnlock, includeHomeKitModeLocks, debugLogging, pythonPath,
+      unlockEnabled, includeHomeKitModeLocks, debugLogging, pythonPath,
     },
     warnings,
   };
@@ -99,6 +103,21 @@ function intInRange(
   return n;
 }
 
+export const UNLOCK_NOT_BOOLEAN = "Config: disableUnlock is not true or false; unlock stays off.";
+
+/**
+ * `disableUnlock` fails closed (E8, F2): only the boolean `false` enables
+ * unlock. Every other value refuses it; a value that is neither missing nor
+ * a boolean also warns (the value itself is never logged).
+ */
+function unlockSetting(value: unknown, warnings: string[]): boolean {
+  if (value === false) return true;
+  if (value === undefined || value === null || value === true) return false;
+  warnings.push(UNLOCK_NOT_BOOLEAN);
+  return false;
+}
+
+/** The other booleans fail toward false, which is their safe value. */
 function bool(value: unknown, field: string, warnings: string[]): boolean {
   if (value === undefined || value === null) return false;
   if (typeof value === "boolean") return value;

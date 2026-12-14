@@ -37,4 +37,5 @@ export const HELLO = {
   backend: "available",
   pyschlage: "2026.11.2",
   loginCount: 0,
+  unlockEnabled: false,
 };

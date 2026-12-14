@@ -29,8 +29,8 @@ LOGIN = {"id": "login", "method": "login",
          "params": {"username": PLANTED[1], "password": PLANTED_PASSWORD}}
 
 
-def fake_cmd(**scenario) -> list[str]:
-    return [sys.executable, *FLAGS, "tests/run_fake_helper.py", json.dumps(scenario)]
+def fake_cmd(*args: str, **scenario) -> list[str]:
+    return [sys.executable, *FLAGS, "tests/run_fake_helper.py", json.dumps(scenario), *args]
 
 
 def run(cmd, requests, timeout=10):
@@ -115,6 +115,7 @@ def test_production_hello_reports_protocol_1_backend_unavailable():
     assert (hello["id"], r["protocol"], r["backend"], r["pyschlage"], r["loginCount"]) == (
         1, 1, "unavailable", None, 0)
     assert r["python"].startswith("3.")
+    assert r["unlockEnabled"] is False
 
 
 def test_production_malformed_line_gets_protocol_error_and_keeps_running(live):
@@ -269,3 +270,41 @@ def test_fake_slow_read_then_shutdown_drops_late_reply():
                           cwd=PYTHON_DIR, env=ENV, timeout=10)
     assert proc.returncode == 0
     assert [o["id"] for o in parse_all(proc.stdout.decode("ascii"))] == ["bye"]
+
+
+# ---------------- unlock through the spawn flag (M5b, F1) ----------------
+
+UNLOCK = {"id": "u", "method": "set_locked",
+          "params": {"deviceId": SYNTHETIC_DEVICE_ID, "locked": False, "allowUnlock": True}}
+
+
+def accepted_lines(err: str) -> list[dict]:
+    return [json.loads(line) for line in err.splitlines() if '"event":"command_accepted"' in line]
+
+
+@pytest.mark.parametrize(("args", "scenario", "outcome", "event"), [
+    # Off (no flag): layer 3 refuses whatever the request says.
+    ((), {}, "refused", "command_refused"),
+    # Off, with the fake backend's guard forced open: still layer 3.
+    ((), {"backend_unlock_enabled": True}, "refused", "command_refused"),
+    # On, but the backend built without it: layer 4 refuses on its own.
+    (("--unlock-enabled",), {"backend_unlock_enabled": False}, "refused", "command_refused_by_backend_guard"),
+    # On: accepted, one write.
+    (("--unlock-enabled",), {}, "accepted", "command_accepted"),
+])
+def test_fake_unlock_needs_the_spawn_flag(args, scenario, outcome, event):
+    cmd = fake_cmd(*args, specs=[{"raw_lock_state": 1}], allowlist=["be489wifi"], **scenario)
+    code, out, err = run(cmd, [{"id": 1, "method": "hello"}, LOGIN, UNLOCK])
+    assert code == 0, err
+    hello, _, resp = parse_all(out)
+    assert hello["result"]["unlockEnabled"] is ("--unlock-enabled" in args)
+    assert resp["result"]["outcome"] == outcome
+    if outcome == "refused":
+        assert resp["result"]["reason"] == "unlock_not_allowed"
+    assert f'"event":"{event}"' in err
+    assert len(accepted_lines(err)) == (1 if outcome == "accepted" else 0)
+
+
+def test_fake_bad_arguments_exit_2():
+    code, out, err = run(fake_cmd("--unlock"), [])
+    assert code == 2 and out == "" and '"event":"bad_arguments"' in err

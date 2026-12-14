@@ -11,16 +11,22 @@ pyschlage is imported only inside ``load_backend()`` and the backend's
 methods, never at module import, so the helper's own modules stay importable
 (and testable) without any cloud library installed.
 
-M5a (lock-only): ``write_locked`` locks, and nothing else.
+Commands (M5a lock, M5b unlock behind an opt-in): ``write_locked`` calls
+``lock()`` or ``unlock()`` exactly once, after its own guards.
 
-- ``locked=False`` raises ``UnlockDisabledError`` before touching the object.
-  The policy already refuses every unlock; this is the second helper layer.
+- ``locked`` must be a bool, else ``TypeError`` before anything happens.
+- An unlock (``locked is False``) raises ``UnlockDisabledError`` before
+  touching the object unless the backend was **constructed** with
+  ``unlock_enabled=True`` (the helper's ``--unlock-enabled`` spawn flag) and
+  the call passes ``allow_unlock=True`` (keyword-only, no default). This is
+  the fourth of four independent unlock refusals.
 - A device type outside ``policy.COMMAND_ALLOWLIST`` raises
   ``CommandsDisabledError`` before touching the object. The only allowlisted
   type, ``be489wifi``, takes pyschlage's Wi-Fi path: one
-  ``PUT devices/{id}`` with ``{"attributes": {"lockState": 1}}``.
-- ``lock.lock()`` is called exactly once. pyschlage writes the PUT reply back
-  into the object; the service discards the object without reading it.
+  ``PUT devices/{id}`` with ``{"attributes": {"lockState": 1}}`` (lock) or
+  ``{"attributes": {"lockState": 0}}`` (unlock).
+- pyschlage writes the PUT reply back into the object; the service discards
+  the object without reading it.
 """
 
 from __future__ import annotations
@@ -33,9 +39,9 @@ class Backend(Protocol):
     """What the service needs from a cloud backend.
 
     ``fetch_locks`` makes one cloud read and returns fresh Lock-like objects
-    (see mapping.py). ``write_locked`` calls ``lock()`` on one of those
-    objects (M5a: never ``unlock()``); whatever the write reports back is
-    ignored.
+    (see mapping.py). ``write_locked`` calls ``lock()`` or, only when every
+    guard allows it, ``unlock()`` on one of those objects; whatever the write
+    reports back is ignored.
     """
 
     available: bool
@@ -45,7 +51,7 @@ class Backend(Protocol):
 
     def fetch_locks(self) -> list[object]: ...
 
-    def write_locked(self, lock: object, locked: bool) -> None: ...
+    def write_locked(self, lock: object, locked: bool, *, allow_unlock: bool) -> None: ...
 
 
 class CommandsDisabledError(RuntimeError):
@@ -53,7 +59,7 @@ class CommandsDisabledError(RuntimeError):
 
 
 class UnlockDisabledError(RuntimeError):
-    """Raised by PyschlageBackend.write_locked for any unlock (M5a). Nothing is sent."""
+    """Raised by PyschlageBackend.write_locked for an unlock that is not opted in. Nothing is sent."""
 
 
 class UnavailableBackend:
@@ -70,12 +76,12 @@ class UnavailableBackend:
     def fetch_locks(self) -> list[object]:
         raise ModuleNotFoundError("pyschlage backend unavailable")
 
-    def write_locked(self, lock: object, locked: bool) -> None:
+    def write_locked(self, lock: object, locked: bool, *, allow_unlock: bool) -> None:
         raise ModuleNotFoundError("pyschlage backend unavailable")
 
 
 class PyschlageBackend:
-    """Thin adapter over pyschlage's synchronous API. Lock-only commands (M5a).
+    """Thin adapter over pyschlage's synchronous API.
 
     - ``login``: ``Auth(username, password)``, then an explicit
       ``authenticate()``, then a new ``Schlage`` client. The previous client
@@ -86,8 +92,10 @@ class PyschlageBackend:
 
     available = True
 
-    def __init__(self, pyschlage_version: str | None) -> None:
+    def __init__(self, pyschlage_version: str | None, *, unlock_enabled: bool = False) -> None:
         self.pyschlage_version = pyschlage_version
+        # Only the bool True opts in; anything else leaves unlock refused.
+        self._unlock_enabled = unlock_enabled is True
         self._api: object | None = None
 
     def login(self, username: str, password: str) -> None:
@@ -104,16 +112,21 @@ class PyschlageBackend:
             raise NotAuthenticatedError("login required")
         return list(self._api.locks())  # type: ignore[attr-defined]
 
-    def write_locked(self, lock: object, locked: bool) -> None:
+    def write_locked(self, lock: object, locked: bool, *, allow_unlock: bool) -> None:
         from .policy import COMMAND_ALLOWLIST
 
-        if locked is not True:
-            raise UnlockDisabledError("unlock is not available in this version")
+        if type(locked) is not bool:
+            raise TypeError("locked must be a bool")
+        if locked is False and not (self._unlock_enabled and allow_unlock is True):
+            raise UnlockDisabledError("unlock is not enabled")
         device_type = getattr(lock, "device_type", None)
         normalized = device_type.strip().lower() if isinstance(device_type, str) else ""
         if normalized not in COMMAND_ALLOWLIST:
             raise CommandsDisabledError("device type is not allowlisted for commands")
-        lock.lock()  # type: ignore[attr-defined]
+        if locked:
+            lock.lock()  # type: ignore[attr-defined]
+        else:
+            lock.unlock()  # type: ignore[attr-defined]
 
 
 def installed_version(distribution: str) -> str | None:
@@ -123,7 +136,7 @@ def installed_version(distribution: str) -> str | None:
         return None
 
 
-def load_backend() -> Backend:
+def load_backend(*, unlock_enabled: bool = False) -> Backend:
     version = installed_version("pyschlage")
     if version is None:
         return UnavailableBackend(None)
@@ -131,4 +144,4 @@ def load_backend() -> Backend:
         import pyschlage  # noqa: F401
     except Exception:  # noqa: BLE001 - installed but broken (e.g. a native wheel fails to load)
         return UnavailableBackend(version)
-    return PyschlageBackend(version)
+    return PyschlageBackend(version, unlock_enabled=unlock_enabled)

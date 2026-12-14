@@ -28,8 +28,20 @@ describe("config.schema.json", () => {
     expect(props.pollInterval).toMatchObject({ type: "integer", minimum: POLL_INTERVAL_S.min, maximum: POLL_INTERVAL_S.max, placeholder: POLL_INTERVAL_S.fallback });
     expect(props.lowBatteryThreshold).toMatchObject({ type: "integer", minimum: LOW_BATTERY_PERCENT.min, maximum: LOW_BATTERY_PERCENT.max, placeholder: LOW_BATTERY_PERCENT.fallback });
     for (const p of Object.values(props)) {
-      if (p !== props.name) expect(p).not.toHaveProperty("default");
+      if (p !== props.name && p !== props.disableUnlock) expect(p).not.toHaveProperty("default");
     }
+  });
+
+  it("disableUnlock defaults to true (E8, F2), sits in its own Unlock fieldset, and warns about who can unlock", () => {
+    expect(props.disableUnlock).toMatchObject({ type: "boolean", default: true });
+    expect(props.disableUnlock!.description).toMatch(/^On by default: HomeKit unlock requests are refused and never sent\./);
+    expect(props.disableUnlock!.description).toMatch(/household members, shared users, Siri, scenes and automations/);
+    expect(props.disableUnlock!.description).toMatch(/Restart the plugin's bridge/);
+    const unlock = (schema.layout as Array<{ title?: string; items?: unknown[] }>).find((i) => i.title === "Unlock");
+    expect(unlock?.items).toEqual(["disableUnlock"]);
+    // What the schema default means, parsed by the plugin: refused.
+    const r = parseSettings({ username: "u@example.invalid", password: "x", disableUnlock: props.disableUnlock!.default }, new Redactor());
+    expect(r).toMatchObject({ ok: true, settings: { unlockEnabled: false } });
   });
 
   it("lists exactly the fields settings.ts reads, and no command timeout yet", () => {
@@ -50,9 +62,10 @@ describe("config.schema.json", () => {
     expect(keys.sort()).toEqual(Object.keys(props).sort());
   });
 
-  it("says the plugin is unofficial, read-only, and downloads from PyPI", () => {
+  it("says the plugin is unofficial, can lock, has unlock off by default, and downloads from PyPI", () => {
     expect(schema.headerDisplay).toMatch(/Unofficial/);
-    expect(schema.headerDisplay).toMatch(/read-only/);
+    expect(schema.headerDisplay).not.toMatch(/read-only/); // stale since M5a (M5b finding 2)
+    expect(schema.headerDisplay).toMatch(/can lock supported locks\. Unlock is off by default; see Disable unlock\./);
     expect(schema.headerDisplay).toMatch(/PyPI/);
     expect(schema.headerDisplay).toMatch(/child bridge/);
   });
@@ -65,6 +78,7 @@ describe("config.example.json", () => {
     expect(block.username).toBe("you@example.com");
     expect(block.password).toBe("<enter in the Homebridge UI>");
     expect(Object.keys(block).sort()).toEqual(["name", "password", "platform", "username"]);
-    expect(parseSettings(block, new Redactor())).toMatchObject({ ok: true, warnings: [] });
+    // No disableUnlock: unlock is refused.
+    expect(parseSettings(block, new Redactor())).toMatchObject({ ok: true, warnings: [], settings: { unlockEnabled: false } });
   });
 });

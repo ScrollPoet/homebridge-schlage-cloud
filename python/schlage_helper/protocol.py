@@ -147,6 +147,7 @@ def hello_result(
     backend_available: bool,
     pyschlage_version: str | None,
     login_count: int,
+    unlock_enabled: bool,
 ) -> dict[str, Any]:
     return {
         "protocol": PROTOCOL_VERSION,
@@ -155,6 +156,7 @@ def hello_result(
         "backend": "available" if backend_available else "unavailable",
         "pyschlage": pyschlage_version,
         "loginCount": login_count,
+        "unlockEnabled": unlock_enabled is True,
     }
 
 

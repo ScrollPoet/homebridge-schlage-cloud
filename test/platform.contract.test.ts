@@ -47,6 +47,9 @@ function observedShape(): Record<string, unknown> {
   };
 }
 
+/** The observed shape, with a stamp the fake backend advances on each write (unlike observedShape's fixed one). */
+const ADVANCING = { device_id: SYNTHETIC_DEVICE_ID, contact_age_s: 60, deep_query_minutes: 60, operating_mode: null };
+
 let scratch: Awaited<ReturnType<typeof makeScratchDir>>;
 let log: RecordingLogger;
 let api: FakeApi;
@@ -54,7 +57,7 @@ let raw: string[];
 let clients: HelperClient[];
 let platform: SchlagePlatform | null;
 
-function start(scenario: Record<string, unknown>): SchlagePlatform {
+function start(scenario: Record<string, unknown>, config: Record<string, unknown> = {}): SchlagePlatform {
   const paths = storagePaths(scratch.path);
   const env = {
     launch: {
@@ -66,7 +69,7 @@ function start(scenario: Record<string, unknown>): SchlagePlatform {
   } as unknown as PythonEnvironment;
   const p = new SchlagePlatform(
     log as unknown as Logging,
-    { platform: "SchlageCloud", username: USERNAME, password: PASSWORD },
+    { platform: "SchlageCloud", username: USERNAME, password: PASSWORD, ...config },
     api.asApi(),
     {
       storagePath: scratch.path,
@@ -127,8 +130,11 @@ describe("platform contract with the real helper (synthetic backend)", () => {
     const info = acc.getService(S.AccessoryInformation)!;
     expect(info.getCharacteristic(C.FirmwareRevision).value).toBe("10.00.00000000");
 
-    // An unlock is refused in Node (M5a); the helper never sees set_locked.
+    // Unlock is off by default: refused in Node; the helper was started without the flag and never sees set_locked.
     expect(await write(lock.getCharacteristic(C.LockTargetState), C.LockTargetState.UNSECURED)).toEqual({ status: hap.HAPStatus.NOT_ALLOWED_IN_CURRENT_STATE });
+    expect(log.at("info")).toContain("Helper unlock setting matches the plugin setting (off).");
+    expect(raw.join("")).toMatch(/"event":"started"[^\n]*"unlockEnabled":false/);
+    expect(raw.join("")).not.toContain("set_locked");
 
     // Exactly one password login, recorded in the persisted budget first.
     const state = JSON.parse(await readFile(storagePaths(scratch.path).state, "utf8"));
@@ -193,7 +199,7 @@ describe("platform contract with the real helper (synthetic backend)", () => {
     const warn = log.at("warn");
     expect(info.some((m) => m.startsWith(`${logId(LATE)} now LOCKED (reported after HomeKit lock request; last action: remote; `))).toBe(true);
     expect(warn.some((m) => m.startsWith(`${logId(JAM)} reported JAMMED after a lock request (`))).toBe(true);
-    expect(warn).toContain(`${logId(NEVER)} did not confirm LOCKED within 30 s (last read: UNSECURED, contact not advanced). No retry; the lock may still change.`);
+    expect(warn).toContain(`${logId(NEVER)} did not confirm LOCKED within 30 s (last read: UNSECURED, contact not advanced; last action: unknown). No retry; the lock may still lock later.`);
     expect(info.filter((m) => m.includes("asked to unlock"))).toHaveLength(1);
 
     // Each lock was written exactly once, and only to lock: the helper's own log of each write.
@@ -203,6 +209,53 @@ describe("platform contract with the real helper (synthetic backend)", () => {
     expect(helperLog).not.toContain("command_refused"); // the unlock never reached the helper
     for (const secret of [PASSWORD, USERNAME]) expect(helperLog + log.text()).not.toContain(secret);
     for (const id of [LATE, JAM, NEVER]) expect(log.text()).not.toContain(id);
+  });
+
+  it("unlock on: an unlock then a lock 1 s later are two writes in order; the lock is sent after the unlock confirmed and ends SECURED", { timeout: 30_000 }, async () => {
+    // Contact a minute ago; the stamp advances only when the lock does something.
+    start({ specs: [{ ...ADVANCING, raw_lock_state: 1 }] }, { disableUnlock: false });
+    await vi.waitFor(() => expect(api.registered).toHaveLength(1), { timeout: 10_000, interval: 50 });
+    const lock = lockOf(api.registered[0]!);
+    const current = lock.getCharacteristic(C.LockCurrentState);
+    const target = lock.getCharacteristic(C.LockTargetState);
+    await vi.waitFor(async () => expect(await read(current)).toEqual({ value: C.LockCurrentState.SECURED }), { timeout: 5_000 });
+    expect(log.at("info")).toContain("Helper unlock setting matches the plugin setting (on).");
+
+    const unlocked = write(target, C.LockTargetState.UNSECURED);
+    await new Promise((r) => setTimeout(r, 1_000));
+    const locked = write(target, C.LockTargetState.SECURED);
+    expect(await unlocked).toEqual({ ok: true });
+    expect(await locked).toEqual({ ok: true });
+    await vi.waitFor(() => expect(log.at("info").some((m) => m.includes("now LOCKED (reported after HomeKit lock request"))).toBe(true), { timeout: 20_000, interval: 100 });
+    expect(current.value).toBe(C.LockCurrentState.SECURED);
+    expect(target.value).toBe(C.LockTargetState.SECURED);
+
+    const lines = log.entries.map((e) => e.message);
+    const idx = (s: string) => lines.findIndex((m) => m.includes(s));
+    expect(idx("now UNLOCKED (reported after HomeKit unlock request")).toBeGreaterThan(-1);
+    expect(idx("sending the queued lock request")).toBeGreaterThan(idx("now UNLOCKED (reported after HomeKit unlock request"));
+    expect(idx(": lock request accepted by the Schlage cloud")).toBeGreaterThan(idx("sending the queued lock request"));
+
+    await platform!.close();
+    const accepted = (raw.join("").match(/"event":"command_accepted"[^\n]*/g) ?? []).map((l) => (l.includes('"locked":false') ? "unlock" : "lock"));
+    expect(accepted).toEqual(["unlock", "lock"]);
+    expect(log.text()).not.toContain(SYNTHETIC_DEVICE_ID);
+  });
+
+  it("unlock on: a lock then an unlock 1 s later: one write, and the unlock gets RESOURCE_BUSY", { timeout: 30_000 }, async () => {
+    start({ specs: [{ ...ADVANCING, raw_lock_state: 0 }] }, { disableUnlock: false });
+    await vi.waitFor(() => expect(api.registered).toHaveLength(1), { timeout: 10_000, interval: 50 });
+    const lock = lockOf(api.registered[0]!);
+    const target = lock.getCharacteristic(C.LockTargetState);
+    await vi.waitFor(async () => expect(await read(lock.getCharacteristic(C.LockCurrentState))).toEqual({ value: C.LockCurrentState.UNSECURED }), { timeout: 5_000 });
+    expect(await write(target, C.LockTargetState.SECURED)).toEqual({ ok: true });
+    await new Promise((r) => setTimeout(r, 1_000));
+    expect(await write(target, C.LockTargetState.UNSECURED)).toEqual({ status: hap.HAPStatus.RESOURCE_BUSY });
+    await vi.waitFor(() => expect(lock.getCharacteristic(C.LockCurrentState).value).toBe(C.LockCurrentState.SECURED), { timeout: 15_000, interval: 100 });
+    await platform!.close();
+    const helperLog = raw.join("");
+    expect(helperLog.match(/"event":"command_accepted"/g) ?? []).toHaveLength(1);
+    expect(helperLog).not.toMatch(/"locked":false/);
   });
 
   it("a rejected sign-in latches: one attempt, helper stopped, nothing registered", async () => {

@@ -16,7 +16,7 @@ The Node plugin and the Python helper talk over the helper's standard streams.
 
 Otherwise `hello` reports `"unavailable"` and every cloud method answers `backend_unavailable`.
 
-**Lock only (milestone M5a).** The device-type allowlist was frozen at M2b to `be489wifi` only. A lock of that type can be locked through `set_locked`. **Unlock is refused** in this version, whatever `allowUnlock` says: the pre-write check refuses it (row 5), and the backend refuses any write that is not a lock and any device type off the allowlist, as a second guard. The plugin also refuses unlock in Node and always sends `allowUnlock: false`.
+**Lock, and unlock behind an opt-in (milestones M5a and M5b).** The device-type allowlist was frozen at M2b to `be489wifi` only. A lock of that type can be locked through `set_locked`. **Unlock is refused unless the helper was started with `--unlock-enabled`** (see Launch command) **and** the request carries `allowUnlock: true`. Without both, the pre-write check refuses it (row 5). The backend checks the same two conditions again just before it writes, and also refuses any device type off the allowlist. The plugin starts the helper with the flag only when its `disableUnlock` setting is the boolean `false`, refuses unlock in Node otherwise, and sends `allowUnlock: true` only on an unlock request with unlock on.
 
 Tests drive the runtime with a synthetic backend. Separate tests check error classification against the real exception classes, with the network blocked.
 
@@ -40,13 +40,13 @@ Tests drive the runtime with a synthetic backend. Separate tests check error cla
 
 | Method | Params | Worker | Result |
 | --- | --- | --- | --- |
-| `hello` | none | main | `{protocol, helperVersion, python, backend, pyschlage, loginCount}` |
+| `hello` | none | main | `{protocol, helperVersion, python, backend, pyschlage, loginCount, unlockEnabled}` |
 | `login` | `username` (non-empty string), `password` (non-empty string) | read | `{}` on success |
 | `list_locks` | none | read | `{locks: [snapshot…], skipped: n, fetchSeq}` |
 | `set_locked` | `deviceId` (string), `locked` (bool), `allowUnlock` (bool) | command | `{outcome, reason?, snapshot?, preConnectivityUpdatedAt?, preSnapshot?, fetchSeq}` |
 | `shutdown` | none | main | `{}`, then the helper exits |
 
-- **`hello`:** `backend` is `"available"` or `"unavailable"` (pyschlage not importable). `pyschlage` is the installed version or `null`. `loginCount` counts the password logins this helper process has made. `python` is the interpreter version. The helper supports CPython 3.11 through 3.15. On 3.15 the `frozenlist` dependency installs as its pure-Python wheel, because no compiled 3.15 wheel is published.
+- **`hello`:** `backend` is `"available"` or `"unavailable"` (pyschlage not importable). `pyschlage` is the installed version or `null`. `loginCount` counts the password logins this helper process has made. `python` is the interpreter version. `unlockEnabled` is `true` only when the helper was started with `--unlock-enabled`; the plugin compares it with its own setting and refuses unlock until it restarts if they differ. The helper supports CPython 3.11 through 3.15. On 3.15 the `frozenlist` dependency installs as its pure-Python wheel, because no compiled 3.15 wheel is published.
 - **`login`:** its params are never logged or echoed by either side, not even their names. A `Request` object's `repr` shows only `id` and `method`.
 - **`set_locked`:** `outcome` is one of:
   - `"refused"`, with `reason` from the refusal table below. No write was sent.
@@ -89,8 +89,12 @@ Every request line gets exactly one response line until `shutdown`. The `shutdow
 **Launch command** (from the plugin's `python/` directory):
 
 ```
-<venv>/bin/python -u -B -E -s -X utf8 -m schlage_helper
+<venv>/bin/python -u -B -E -s -X utf8 -m schlage_helper [--unlock-enabled]
 ```
+
+`--unlock-enabled` is the only argument the helper accepts. Any other argument, a repeated flag or a flag with a value makes the helper write one `bad_arguments` line to stderr (without echoing the arguments) and exit with status 2 before it reads stdin.
+
+**Unlock write.** An accepted unlock calls pyschlage's `Lock.unlock()` once, which sends `PUT devices/<id>` with `{"attributes":{"lockState":0}}` (a lock sends `1`). Neither is retried by the helper. A failure after the write may have reached the cloud reports `writeAttempted: true` and `outcomeUnknown: true`, as for a lock.
 
 **Exit.** The helper exits with status 0 after answering `shutdown` or at end of stdin, without waiting for workers. A worker stuck in a cloud call doesn't keep the process alive. SIGTERM ends the process with Python's default handling.
 
@@ -227,7 +231,7 @@ The command worker runs these checks in this order on a snapshot from a fresh re
 | 2 | `not_a_lock` | `commandPolicy` is `not_a_lock` |
 | 3 | `read_only_type` | `commandPolicy` is `read_only` |
 | 4 | `not_allowlisted` | `commandPolicy` is anything but `eligible` (every documented form except `be489wifi`) |
-| 5 | `unlock_not_allowed` | any unlock request. In this version unlock is disabled in the helper (`UNLOCK_ENABLED = False`), so `allowUnlock: true` is refused too. |
+| 5 | `unlock_not_allowed` | an unlock request, unless the helper was started with `--unlock-enabled` **and** the request has `allowUnlock: true` (both must be the boolean `true`) |
 | 6 | `disconnected` | `connected` is not `true` |
 | 7 | `operating_mode` | mode is not `schlage` or `not_reported` (HomeKit modes and unrecognised modes are refused) |
 | 8 | `no_contact_time` | `connectivityUpdatedAt` is `null`: there is no command clock to confirm against |

@@ -156,7 +156,16 @@ def test_encode_error_shape():
 
 def test_hello_result_shape():
     result = hello_result(helper_version="0.0.0", python_version="3.14.9",
-                          backend_available=False, pyschlage_version=None, login_count=0)
+                          backend_available=False, pyschlage_version=None, login_count=0,
+                          unlock_enabled=False)
     assert result == {"protocol": PROTOCOL_VERSION, "helperVersion": "0.0.0", "python": "3.14.9",
-                      "backend": "unavailable", "pyschlage": None, "loginCount": 0}
+                      "backend": "unavailable", "pyschlage": None, "loginCount": 0,
+                      "unlockEnabled": False}
+
+
+@pytest.mark.parametrize(("value", "expected"), [(True, True), (False, False), (1, False), ("true", False)])
+def test_hello_unlock_enabled_is_strictly_boolean(value, expected):
+    result = hello_result(helper_version="0.0.0", python_version="3.14.9", backend_available=True,
+                          pyschlage_version="x", login_count=0, unlock_enabled=value)
+    assert result["unlockEnabled"] is expected
     assert PROTOCOL_VERSION == 1

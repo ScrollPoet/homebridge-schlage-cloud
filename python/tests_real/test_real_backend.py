@@ -136,34 +136,75 @@ class TouchLock:
         self.calls.append("_put_attributes")
 
 
-def test_unlock_is_refused_and_never_touches_the_lock():
+@pytest.mark.parametrize(("constructed", "allow_unlock"), [
+    (False, False), (False, True), (True, False),
+    # Only the bool True counts, on either side.
+    (1, True), ("true", True), (True, 1), (True, "true"), (True, None),
+])
+def test_unlock_is_refused_unless_both_opt_ins_are_true(constructed, allow_unlock):
     lock = TouchLock()
     with pytest.raises(UnlockDisabledError):
-        PyschlageBackend("x").write_locked(lock, False)
+        PyschlageBackend("x", unlock_enabled=constructed).write_locked(lock, False, allow_unlock=allow_unlock)
     assert lock.calls == []
 
 
-@pytest.mark.parametrize("locked", [0, 1, None, "true"])
-def test_only_a_real_true_locks(locked):
-    # Anything but the bool True is treated as "not a lock request".
+def test_default_backend_refuses_unlock():
     lock = TouchLock()
     with pytest.raises(UnlockDisabledError):
-        PyschlageBackend("x").write_locked(lock, locked)
+        PyschlageBackend("x").write_locked(lock, False, allow_unlock=True)
+    assert lock.calls == []
+
+
+def test_allow_unlock_is_keyword_only_and_required():
+    lock = TouchLock()
+    with pytest.raises(TypeError):
+        PyschlageBackend("x", unlock_enabled=True).write_locked(lock, False)  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        PyschlageBackend("x", unlock_enabled=True).write_locked(lock, False, True)  # type: ignore[misc]
+    assert lock.calls == []
+
+
+def test_opted_in_unlock_calls_unlock_exactly_once():
+    lock = TouchLock(" BE489WIFI ")
+    PyschlageBackend("x", unlock_enabled=True).write_locked(lock, False, allow_unlock=True)
+    assert lock.calls == ["unlock"]
+
+
+@pytest.mark.parametrize("locked", [0, 1, None, "true", "false"])
+def test_a_non_bool_locked_raises_before_anything(locked):
+    lock = TouchLock()
+    with pytest.raises(TypeError):
+        PyschlageBackend("x", unlock_enabled=True).write_locked(lock, locked, allow_unlock=True)
     assert lock.calls == []
 
 
 @pytest.mark.parametrize("device_type", ["be489wb", "be499wifi", "be489ble2", "be489", "", None])
-def test_non_allowlisted_type_is_refused_and_never_touched(device_type):
+@pytest.mark.parametrize("locked", [True, False])
+def test_non_allowlisted_type_is_refused_and_never_touched(device_type, locked):
     lock = TouchLock(device_type)
     with pytest.raises(CommandsDisabledError):
-        PyschlageBackend("x").write_locked(lock, True)
+        PyschlageBackend("x", unlock_enabled=True).write_locked(lock, locked, allow_unlock=True)
     assert lock.calls == []
 
 
-def test_lock_calls_lock_exactly_once():
+@pytest.mark.parametrize("unlock_enabled", [False, True])
+def test_lock_calls_lock_exactly_once(unlock_enabled):
     lock = TouchLock(" BE489WIFI ")  # matching ignores case and surrounding space, like the policy
-    PyschlageBackend("x").write_locked(lock, True)
+    PyschlageBackend("x", unlock_enabled=unlock_enabled).write_locked(lock, True, allow_unlock=False)
     assert lock.calls == ["lock"]
+
+
+@pytest.mark.parametrize(("flag", "expected"), [(False, False), (True, True)])
+def test_load_backend_passes_the_flag(flag, expected):
+    backend = load_backend(unlock_enabled=flag)
+    lock = TouchLock()
+    if expected:
+        backend.write_locked(lock, False, allow_unlock=True)
+        assert lock.calls == ["unlock"]
+    else:
+        with pytest.raises(UnlockDisabledError):
+            backend.write_locked(lock, False, allow_unlock=True)
+        assert lock.calls == []
 
 
 # ---- The real pyschlage write path, transport recorded, network blocked ----
@@ -230,7 +271,7 @@ def real_lock(monkeypatch):
 def test_real_lock_sends_exactly_one_put(real_lock):
     lock, transport = real_lock
     assert lock.is_locked is False
-    PyschlageBackend("x").write_locked(lock, True)
+    PyschlageBackend("x").write_locked(lock, True, allow_unlock=False)
     assert len(transport.calls) == 1, transport.calls
     call = transport.calls[0]
     assert call["method"] == "put"
@@ -249,14 +290,60 @@ def test_real_lock_failure_is_not_retried(real_lock):
     lock, transport = real_lock
     transport.status = 503
     with pytest.raises(UnknownError):
-        PyschlageBackend("x").write_locked(lock, True)
+        PyschlageBackend("x").write_locked(lock, True, allow_unlock=False)
     assert len(transport.calls) == 1
 
 
-def test_real_unlock_sends_nothing(real_lock):
-    lock, transport = real_lock
+@pytest.fixture
+def real_locked_lock(monkeypatch):
+    """As ``real_lock``, but the lock starts locked (for unlock)."""
+    import pyschlage.auth
+    from pyschlage.lock import Lock
+
+    transport = Transport(reply=synthetic_lock_json(lock_state=2))
+    monkeypatch.setattr(pyschlage.auth.requests, "request", transport)
+    auth = pyschlage.Auth(PLANTED_EMAIL, PLANTED_PASSWORD)
+    lock = Lock.from_json(auth, synthetic_lock_json(lock_state=1))
+    return lock, transport
+
+
+@pytest.mark.parametrize(("constructed", "allow_unlock"), [(False, True), (True, False), (False, False)])
+def test_real_unlock_sends_nothing_unless_opted_in(real_locked_lock, constructed, allow_unlock):
+    lock, transport = real_locked_lock
     with pytest.raises(UnlockDisabledError):
-        PyschlageBackend("x").write_locked(lock, False)
+        PyschlageBackend("x", unlock_enabled=constructed).write_locked(lock, False, allow_unlock=allow_unlock)
+    assert transport.calls == []
+    assert lock.is_locked is True
+
+
+def test_real_unlock_sends_exactly_one_put(real_locked_lock):
+    lock, transport = real_locked_lock
+    assert lock.is_locked is True
+    PyschlageBackend("x", unlock_enabled=True).write_locked(lock, False, allow_unlock=True)
+    assert len(transport.calls) == 1, transport.calls
+    call = transport.calls[0]
+    assert call["method"] == "put"
+    assert call["url"].endswith(f"/devices/{SYNTHETIC_DEVICE_ID}")
+    assert call["json"] == {"attributes": {"lockState": 0}}
+    assert call["timeout"] == 60
+    assert "params" not in call
+    assert lock.is_jammed is True  # the planted echo was written back into the object
+
+
+def test_real_unlock_failure_is_not_retried(real_locked_lock):
+    from pyschlage.exceptions import UnknownError
+
+    lock, transport = real_locked_lock
+    transport.status = 503
+    with pytest.raises(UnknownError):
+        PyschlageBackend("x", unlock_enabled=True).write_locked(lock, False, allow_unlock=True)
+    assert len(transport.calls) == 1
+
+
+def test_real_non_bool_locked_sends_nothing(real_locked_lock):
+    lock, transport = real_locked_lock
+    with pytest.raises(TypeError):
+        PyschlageBackend("x", unlock_enabled=True).write_locked(lock, 0, allow_unlock=True)
     assert transport.calls == []
 
 
@@ -309,7 +396,7 @@ def test_service_with_real_backend_locks_and_refuses_unlock(recorder, monkeypatc
                                 diagnostics=diagnostics(None, fresh, deep_query_minutes=60))]
     writes = []
     monkeypatch.setattr(backend_mod.PyschlageBackend, "write_locked",
-                        lambda self, lock, locked: writes.append(locked))
+                        lambda self, lock, locked, *, allow_unlock: writes.append(locked))
     out, log = Capture(), Capture()
     service = Service(load_backend(), out, log)
     requests = [
@@ -332,3 +419,49 @@ def test_service_with_real_backend_locks_and_refuses_unlock(recorder, monkeypatc
     time.sleep(0.05)
     for planted in PLANTED:
         assert planted not in out.text and planted not in log.text
+
+
+def test_opted_in_service_with_real_backend_unlocks_once(real_locked_lock, recorder):
+    lock, transport = real_locked_lock
+    fresh = (datetime.now(timezone.utc) - timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    doc = synthetic_lock_json(lock_state=1)
+    doc["connectivityUpdated"] = doc["lastUpdated"] = fresh
+    from pyschlage.lock import Lock
+    lock = Lock.from_json(lock._auth, doc)
+    recorder.locks = [lock]
+    out, log = Capture(), Capture()
+    service = Service(load_backend(unlock_enabled=True), out, log, unlock_enabled=True)
+    service.handle_line(json.dumps({"id": 1, "method": "login", "params": {
+        "username": PLANTED_EMAIL, "password": PLANTED_PASSWORD}}).encode())
+    out.wait(1)
+    service.handle_line(json.dumps({"id": 2, "method": "set_locked", "params": {
+        "deviceId": SYNTHETIC_DEVICE_ID, "locked": False, "allowUnlock": True}}).encode())
+    resp = out.wait(2)[1]
+    assert resp["result"]["outcome"] == "accepted", resp
+    assert resp["result"]["preSnapshot"]["lockState"] == "locked"
+    assert [(c["method"], c["json"]) for c in transport.calls] == [("put", {"attributes": {"lockState": 0}})]
+    time.sleep(0.05)
+    assert "jammed" not in out.text and "jammed" not in log.text
+    for planted in PLANTED:
+        assert planted not in out.text and planted not in log.text
+
+
+@pytest.mark.parametrize(("service_flag", "backend_flag"), [(False, True), (True, False), (False, False)])
+def test_service_with_real_backend_refuses_unlock_unless_both_layers_opt_in(
+        real_locked_lock, recorder, service_flag, backend_flag):
+    lock, transport = real_locked_lock
+    fresh = (datetime.now(timezone.utc) - timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    doc = synthetic_lock_json(lock_state=1)
+    doc["connectivityUpdated"] = doc["lastUpdated"] = fresh
+    from pyschlage.lock import Lock
+    recorder.locks = [Lock.from_json(lock._auth, doc)]
+    out, log = Capture(), Capture()
+    service = Service(load_backend(unlock_enabled=backend_flag), out, log, unlock_enabled=service_flag)
+    service.handle_line(json.dumps({"id": 1, "method": "login", "params": {
+        "username": PLANTED_EMAIL, "password": PLANTED_PASSWORD}}).encode())
+    out.wait(1)
+    service.handle_line(json.dumps({"id": 2, "method": "set_locked", "params": {
+        "deviceId": SYNTHETIC_DEVICE_ID, "locked": False, "allowUnlock": True}}).encode())
+    resp = out.wait(2)[1]
+    assert (resp["result"]["outcome"], resp["result"]["reason"]) == ("refused", "unlock_not_allowed")
+    assert transport.calls == []

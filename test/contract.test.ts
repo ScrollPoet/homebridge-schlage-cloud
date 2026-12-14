@@ -45,11 +45,11 @@ let raw: string[];
 let children: ChildLike[];
 let client: HelperClient | null;
 
-function makeClient(scenario: Record<string, unknown>, fetchOrder = new FetchOrder()): HelperClient {
+function makeClient(scenario: Record<string, unknown>, fetchOrder = new FetchOrder(), extraArgs: string[] = []): HelperClient {
   const paths = storagePaths(scratch.path);
   const launch: LaunchSpec = {
     command: testPython(),
-    args: [...HELPER_FLAGS, "tests/run_fake_helper.py", JSON.stringify(scenario)],
+    args: [...HELPER_FLAGS, "tests/run_fake_helper.py", JSON.stringify(scenario), ...extraArgs],
     cwd: join(REPO_ROOT, "python"),
     env: sandboxEnv(paths, null, {}),
   };
@@ -101,7 +101,7 @@ describe("contract with the real helper (synthetic backend)", () => {
   it("hello, login, list_locks and set_locked all validate against protocol.ts", async () => {
     const c = makeClient({ specs: [OBSERVED_SHAPE] });
     await ready(c);
-    expect(c.hello).toMatchObject({ protocol: 1, backend: "available", pyschlage: "0.0.0+fake", loginCount: 0 });
+    expect(c.hello).toMatchObject({ protocol: 1, backend: "available", pyschlage: "0.0.0+fake", loginCount: 0, unlockEnabled: false });
 
     expect(await c.request("login", { username: USERNAME, password: PASSWORD })).toMatchObject({ ok: true });
 
@@ -122,7 +122,7 @@ describe("contract with the real helper (synthetic backend)", () => {
     expect(snap?.connectivityUpdatedAt).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/);
     expect(snap?.lastContactAt).toBe(snap?.connectivityUpdatedAt);
 
-    // Unlock is refused by the helper whatever allowUnlock says (M5a).
+    // Started without --unlock-enabled: the helper refuses unlock whatever allowUnlock says (layer 3).
     const unlock = await c.request("set_locked", { deviceId: SYNTHETIC_DEVICE_ID, locked: false, allowUnlock: true });
     expect(unlock).toMatchObject({ ok: true, result: { outcome: "refused", reason: "unlock_not_allowed" } });
 
@@ -146,6 +146,50 @@ describe("contract with the real helper (synthetic backend)", () => {
 
     const missing = await c.request("set_locked", { deviceId: "not-a-real-id", locked: true, allowUnlock: false });
     expect(missing).toMatchObject({ ok: true, result: { outcome: "refused", reason: "missing_from_list" } });
+  });
+
+  it("started with --unlock-enabled: hello says so, an unlock is accepted once, and O1 holds on the next read", async () => {
+    const c = makeClient({ specs: [{ ...OBSERVED_SHAPE, raw_lock_state: 1 }] }, new FetchOrder(), ["--unlock-enabled"]);
+    await ready(c);
+    expect(c.hello).toMatchObject({ unlockEnabled: true });
+    expect(await c.request("login", { username: USERNAME, password: PASSWORD })).toMatchObject({ ok: true });
+    // The request bit is still required (layer 3 needs both).
+    const noBit = await c.request("set_locked", { deviceId: SYNTHETIC_DEVICE_ID, locked: false, allowUnlock: false });
+    expect(noBit).toMatchObject({ ok: true, result: { outcome: "refused", reason: "unlock_not_allowed" } });
+    const unlock = await c.request("set_locked", { deviceId: SYNTHETIC_DEVICE_ID, locked: false, allowUnlock: true });
+    if (!unlock.ok || unlock.result.outcome !== "accepted") throw new Error("unlock was not accepted");
+    expect(unlock.result.preSnapshot.lockState).toBe("locked");
+    const after = await c.request("list_locks", {});
+    if (!after.ok) throw new Error("list_locks failed");
+    const s2 = after.result.locks[0]!;
+    expect(s2.lockState).toBe("unlocked");
+    expect(Date.parse(s2.connectivityUpdatedAt!)).toBeGreaterThan(Date.parse(unlock.result.preConnectivityUpdatedAt));
+    const again = await c.request("set_locked", { deviceId: SYNTHETIC_DEVICE_ID, locked: false, allowUnlock: true });
+    expect(again).toMatchObject({ ok: true, result: { outcome: "already", snapshot: { lockState: "unlocked" } } });
+    await c.shutdown();
+    expect(raw.join("").match(/"event":"command_accepted"[^\n]*"locked":false/g) ?? []).toHaveLength(1);
+  });
+
+  it("started with --unlock-enabled but a backend built without it: the backend still refuses (layer 4)", async () => {
+    const c = makeClient({ specs: [{ ...OBSERVED_SHAPE, raw_lock_state: 1 }], backend_unlock_enabled: false }, new FetchOrder(), ["--unlock-enabled"]);
+    await ready(c);
+    expect(await c.request("login", { username: USERNAME, password: PASSWORD })).toMatchObject({ ok: true });
+    const unlock = await c.request("set_locked", { deviceId: SYNTHETIC_DEVICE_ID, locked: false, allowUnlock: true });
+    expect(unlock).toMatchObject({ ok: true, result: { outcome: "refused", reason: "unlock_not_allowed" } });
+    await c.shutdown();
+    expect(raw.join("")).toContain('"event":"command_refused_by_backend_guard"');
+    expect(raw.join("")).not.toContain('"event":"command_accepted"');
+  });
+
+  it("an unknown helper argument: the helper exits 2 before answering hello", async () => {
+    const c = makeClient({ specs: [OBSERVED_SHAPE] }, new FetchOrder(), ["--unlock"]);
+    const unhealthy = new Promise<{ reason: string }>((resolve) => c.once("unhealthy", resolve));
+    const exited = new Promise<{ code: number | null }>((resolve) => c.once("exited", resolve));
+    c.start();
+    expect((await exited).code).toBe(2);
+    expect(raw.join("")).toContain('"event":"bad_arguments"');
+    void unhealthy;
+    expect(c.hello ?? null).toBeNull();
   });
 
   it("a write that fails after it may have landed reports writeAttempted and an unknown outcome", async () => {

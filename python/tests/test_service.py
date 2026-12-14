@@ -77,6 +77,14 @@ def test_hello():
     result = out.wait(1)[0]["result"]
     assert (result["protocol"], result["backend"], result["pyschlage"], result["loginCount"]) == (
         1, "available", "0.0.0+fake", 0)
+    assert result["unlockEnabled"] is False
+
+
+@pytest.mark.parametrize(("flag", "expected"), [(True, True), (False, False), (1, False), ("true", False)])
+def test_hello_reports_the_spawn_unlock_setting(flag, expected):
+    service, out, log = make_service(unlock_enabled=flag)
+    service.handle_line(b'{"id":1,"method":"hello"}')
+    assert out.wait(1)[0]["result"]["unlockEnabled"] is expected
 
 
 def test_list_locks_snapshots_and_sequential_fetch_seq():
@@ -212,12 +220,86 @@ def test_refused_when_missing_from_list(eligible):
 
 
 @pytest.mark.parametrize("allow_unlock", [False, True])
-def test_unlock_is_always_refused_and_never_written(eligible, allow_unlock):
-    backend = FakeBackend([{"raw_lock_state": 1}])
+def test_unlock_is_refused_without_the_spawn_flag(eligible, allow_unlock):
+    # Layer 3: the request bit alone never unlocks. The backend is opted in
+    # here, so only the policy's spawn flag stands in the way.
+    backend = FakeBackend([{"raw_lock_state": 1}], unlock_enabled=True)
     service, out, _ = make_service(backend)
     r = outcome(service, out, {**SET_UNLOCK, "allowUnlock": allow_unlock})["result"]
     assert (r["outcome"], r["reason"]) == ("refused", "unlock_not_allowed")
+    assert backend.writes == [] and backend.refused_writes == []
+
+
+def test_unlock_is_refused_without_the_request_bit(eligible):
+    backend = FakeBackend([{"raw_lock_state": 1}], unlock_enabled=True)
+    service, out, _ = make_service(backend, unlock_enabled=True)
+    r = outcome(service, out, {**SET_UNLOCK, "allowUnlock": False})["result"]
+    assert (r["outcome"], r["reason"]) == ("refused", "unlock_not_allowed")
+    assert backend.writes == [] and backend.refused_writes == []
+
+
+def test_backend_refuses_unlock_when_only_the_service_is_opted_in(eligible):
+    # Layer 4 on its own: the policy passes, the backend (built without the
+    # flag) still refuses before touching the lock. Nothing was sent.
+    backend = FakeBackend([{"raw_lock_state": 1}], unlock_enabled=False)
+    service, out, log = make_service(backend, unlock_enabled=True)
+    resp = outcome(service, out, SET_UNLOCK)
+    assert resp["ok"] is True
+    assert (resp["result"]["outcome"], resp["result"]["reason"]) == ("refused", "unlock_not_allowed")
+    assert backend.writes == [] and backend.refused_writes == [(SYNTHETIC_DEVICE_ID, False)]
+    time.sleep(0.05)
+    assert '"event":"command_refused_by_backend_guard"' in log.text()
+
+
+def test_opted_in_unlock_is_accepted_with_exactly_one_write(eligible):
+    backend = FakeBackend([{"raw_lock_state": 1}], unlock_enabled=True)
+    service, out, log = make_service(backend, unlock_enabled=True)
+    r = outcome(service, out, SET_UNLOCK)["result"]
+    assert r["outcome"] == "accepted"
+    assert set(r) == {"outcome", "preConnectivityUpdatedAt", "preSnapshot", "fetchSeq"}
+    assert r["preSnapshot"]["lockState"] == "locked"  # taken before the write; the echo is ignored
+    assert backend.writes == [(SYNTHETIC_DEVICE_ID, False)]
+    time.sleep(0.05)
+    assert '"lockState":"unknown"' not in out.text() + log.text()
+    assert '"event":"command_accepted"' in log.text() and '"locked":false' in log.text()
+
+
+def test_opted_in_unlock_of_an_unlocked_lock_is_already(eligible):
+    backend = FakeBackend([{"raw_lock_state": 0}], unlock_enabled=True)
+    service, out, _ = make_service(backend, unlock_enabled=True)
+    r = outcome(service, out, SET_UNLOCK)["result"]
+    assert r["outcome"] == "already" and r["snapshot"]["lockState"] == "unlocked"
     assert backend.writes == []
+
+
+def test_opted_in_unlock_still_needs_fresh_contact(eligible):
+    backend = FakeBackend([{"raw_lock_state": 1, "contact_age_s": 99_999}], unlock_enabled=True)
+    service, out, _ = make_service(backend, unlock_enabled=True)
+    r = outcome(service, out, SET_UNLOCK)["result"]
+    assert (r["outcome"], r["reason"]) == ("refused", "contact_stale")
+    assert backend.writes == []
+
+
+def test_opted_in_service_still_locks_with_allow_unlock_false(eligible):
+    backend = FakeBackend([{"raw_lock_state": 0}], unlock_enabled=True)
+    service, out, _ = make_service(backend, unlock_enabled=True)
+    assert outcome(service, out, SET_LOCK)["result"]["outcome"] == "accepted"
+    assert backend.writes == [(SYNTHETIC_DEVICE_ID, True)]
+
+
+def test_write_is_called_with_the_request_bit(eligible):
+    seen = []
+    backend = FakeBackend([{"raw_lock_state": 1}], unlock_enabled=True)
+    real = backend.write_locked
+
+    def spy(lock, locked, *, allow_unlock):
+        seen.append((locked, allow_unlock))
+        return real(lock, locked, allow_unlock=allow_unlock)
+
+    backend.write_locked = spy
+    service, out, _ = make_service(backend, unlock_enabled=True)
+    outcome(service, out, SET_UNLOCK)
+    assert seen == [(False, True)]
 
 
 def test_already_in_target_sends_no_write(eligible):
@@ -264,7 +346,7 @@ def test_backend_guard_refusal_means_nothing_was_sent(eligible, monkeypatch, gua
     backend = FakeBackend([{"raw_lock_state": 0}])
     error = backend_mod.UnlockDisabledError if guard == "unlock" else backend_mod.CommandsDisabledError
 
-    def raising(lock, locked):
+    def raising(lock, locked, *, allow_unlock):
         raise error("guard")
 
     backend.write_locked = raising

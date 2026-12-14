@@ -8,10 +8,11 @@
  * - Changes are pushed with `updateCharacteristic`: the value, or a
  *   `HapStatusError` when a characteristic becomes unavailable. Unchanged
  *   answers are not pushed again.
- * - Writes to `LockTargetState` go to the command controller (M5a, lock
- *   only). Its `CommandError` becomes the matching HAP status; after a
- *   refusal, and whenever a command ends, the target is pushed back in step
- *   with the evaluation so the Home app does not stay on the request.
+ * - Writes to `LockTargetState` go to the command controller. Its
+ *   `CommandError` becomes the matching HAP status (`busy` is
+ *   RESOURCE_BUSY: "try again", F11); after a refusal, and whenever a
+ *   command ends, the target is pushed back in step with the evaluation so
+ *   the Home app does not stay on the request.
  */
 import type { API, Characteristic, CharacteristicValue, PlatformAccessory, Service, WithUUID } from "homebridge";
 import { CommandError, type CommandStatus } from "./commandController.js";
@@ -140,11 +141,7 @@ export class LockAccessory {
     } catch (err) {
       this.resyncTarget();
       const status: CommandStatus = err instanceof CommandError ? err.status : "communication";
-      throw new HapStatusError(
-        status === "not_allowed" ? HAPStatus.NOT_ALLOWED_IN_CURRENT_STATE
-          : status === "invalid" ? HAPStatus.INVALID_VALUE_IN_REQUEST
-          : HAPStatus.SERVICE_COMMUNICATION_FAILURE,
-      );
+      throw new HapStatusError(hapStatusFor(status, HAPStatus));
     }
   }
 
@@ -191,5 +188,18 @@ export class LockAccessory {
   private unavailableError(): Error {
     const { HapStatusError, HAPStatus } = this.api.hap;
     return new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+  }
+}
+
+/** The HAP status for a refused write. */
+export function hapStatusFor(
+  status: CommandStatus,
+  HAPStatus: Pick<API["hap"]["HAPStatus"], "NOT_ALLOWED_IN_CURRENT_STATE" | "INVALID_VALUE_IN_REQUEST" | "RESOURCE_BUSY" | "SERVICE_COMMUNICATION_FAILURE">,
+): number {
+  switch (status) {
+    case "not_allowed": return HAPStatus.NOT_ALLOWED_IN_CURRENT_STATE;
+    case "invalid": return HAPStatus.INVALID_VALUE_IN_REQUEST;
+    case "busy": return HAPStatus.RESOURCE_BUSY;
+    default: return HAPStatus.SERVICE_COMMUNICATION_FAILURE;
   }
 }

@@ -268,6 +268,12 @@ class FakeBackend:
 
     Delays and hangs apply only on the thread they name, so a slow read worker
     can run alongside a fast command worker.
+
+    ``write_locked`` mirrors ``PyschlageBackend``'s guards: a non-bool
+    ``locked`` raises ``TypeError``, and an unlock raises
+    ``UnlockDisabledError`` unless this backend was built with
+    ``unlock_enabled=True`` and the call passes ``allow_unlock=True``. Refused
+    calls are recorded in ``refused_writes``, never in ``writes``.
     """
 
     available = True
@@ -285,6 +291,7 @@ class FakeBackend:
         try_network: bool = False,
         fetch_error: BaseException | None = None,
         write_error: BaseException | None = None,
+        unlock_enabled: bool = False,
     ) -> None:
         self.specs = [dict(s) for s in (specs or [{}])]
         for spec in self.specs:
@@ -298,9 +305,11 @@ class FakeBackend:
         self.try_network = try_network
         self.fetch_error = fetch_error
         self.write_error = write_error
+        self.unlock_enabled = unlock_enabled is True
         self.never = threading.Event()
         self.events: list[tuple[str, str]] = []
         self.writes: list[tuple[str, bool]] = []
+        self.refused_writes: list[tuple[str, bool]] = []
         self._mu = threading.Lock()
         built = datetime.now(timezone.utc)
         # Per-lock mutable state, kept apart from the specs.
@@ -364,7 +373,15 @@ class FakeBackend:
                 keep.append((visible_at, raw, action))
         state["pending"] = keep
 
-    def write_locked(self, lock: object, locked: bool) -> None:
+    def write_locked(self, lock: object, locked: bool, *, allow_unlock: bool) -> None:
+        from schlage_helper.backend import UnlockDisabledError
+
+        if type(locked) is not bool:
+            raise TypeError("locked must be a bool")
+        if locked is False and not (self.unlock_enabled and allow_unlock is True):
+            with self._mu:
+                self.refused_writes.append((getattr(lock, "device_id"), locked))
+            raise UnlockDisabledError("unlock is not enabled")
         if self.hang_write:
             self.never.wait()
         if self.write_error is not None:

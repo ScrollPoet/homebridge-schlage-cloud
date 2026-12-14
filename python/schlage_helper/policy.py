@@ -7,9 +7,10 @@ real lock and personally tested. Bluetooth forms are always refused, whatever
 the allowlist says. An allowlisted type is still not commandable on its own:
 the pre-write check below runs on a fresh read before every write.
 
-M5a (lock-only): the command clock is ``connectivityUpdatedAt`` (decision E1),
-and every unlock is refused here whatever the caller asks
-(``UNLOCK_ENABLED = False``). The backend refuses unlock a second time.
+The command clock is ``connectivityUpdatedAt`` (decision E1). Unlock (M5b) is
+refused here unless the helper process was started with ``--unlock-enabled``
+(passed in as ``unlock_enabled``) AND the request says ``allowUnlock: true``.
+The backend refuses unlock a second time on its own copy of the opt-in.
 
 This module also derives each lock's contact-freshness threshold
 (``contact_stale_after_s``) from the check-in interval the lock reports.
@@ -170,11 +171,6 @@ class RefusalReason(StrEnum):
     UNLOCK_NOT_ALLOWED = "unlock_not_allowed"
 
 
-# M5a: unlock is refused in the helper whatever Node sends. This is one of
-# four independent unlock refusals (Node onSet, Node's allowUnlock constant,
-# this constant, the backend). M5b changes it only with Edward's decision.
-UNLOCK_ENABLED = False
-
 # Operating modes in which the Schlage cloud controls the lock. "not_reported"
 # is accepted because older locks may not report opMode at all; a reported but
 # unrecognised mode ("unknown") is refused. HomeKit modes are refused.
@@ -213,6 +209,7 @@ def command_refusal(
     *,
     locked: bool,
     allow_unlock: bool,
+    unlock_enabled: bool,
     now: datetime,
 ) -> RefusalReason | None:
     """Return why a write must be refused, or None if it may proceed.
@@ -221,8 +218,12 @@ def command_refusal(
     immediately before the write. Contact is judged on the snapshot's
     ``connectivityUpdatedAt`` (the command clock) against its own
     ``contactStaleAfterS`` (derived per lock by ``contact_stale_after_s``); a
-    snapshot without a usable threshold is refused. Unlock is always refused
-    while ``UNLOCK_ENABLED`` is False.
+    snapshot without a usable threshold is refused.
+
+    Unlock (row 5) passes only when ``unlock_enabled`` (the helper's spawn
+    flag, decision F1) and ``allow_unlock`` (the request) are both the bool
+    True. This is one of four independent unlock refusals: Node's controller,
+    Node's per-request ``allowUnlock``, this check, and the backend.
     """
     if now.tzinfo is None:
         raise ValueError("now must be timezone-aware")
@@ -235,7 +236,7 @@ def command_refusal(
         return RefusalReason.READ_ONLY_TYPE
     if policy != CommandPolicy.ELIGIBLE:
         return RefusalReason.NOT_ALLOWLISTED
-    if not locked and not (UNLOCK_ENABLED and allow_unlock):
+    if locked is not True and not (unlock_enabled is True and allow_unlock is True):
         return RefusalReason.UNLOCK_NOT_ALLOWED
     if snapshot.get("connected") is not True:
         return RefusalReason.DISCONNECTED

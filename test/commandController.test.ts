@@ -1,14 +1,16 @@
 /**
- * The command controller (M5a, design §4–§8) against a scripted helper, with
- * fake timers, the real Discovery/FetchOrder registry and the real state
- * mapping. Synthetic data only. Every test ends by checking that no unlock
- * ever reached the helper.
+ * The command controller (M5a and M5b design §4–§8) against a scripted
+ * helper, with fake timers, the real Discovery/FetchOrder registry and the
+ * real state mapping. Synthetic data only. Every test ends by checking the
+ * wire invariant (§8.6): every lock request carries `allowUnlock: false`;
+ * an unlock request reaches the helper only in a test that turned unlock on,
+ * and then always with `allowUnlock: true`.
  */
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  ALLOW_UNLOCK, COMMAND_TIMEOUT_MS, CommandController, CommandError, CONFIRM_SCHEDULE_MS, HOLD_MS, UNLOCK_ENABLED,
-  type CommandHelper,
+  COMMAND_TIMEOUT_MS, CommandController, CommandError, CONFIRM_SCHEDULE_MS, HOLD_MS, LATE_WATCH_MS,
+  type CommandControllerOptions, type CommandHelper,
 } from "../src/commandController.js";
 import { Discovery } from "../src/discovery.js";
 import { FetchOrder } from "../src/helper/fetchOrder.js";
@@ -42,7 +44,7 @@ class FakeHelper extends EventEmitter implements CommandHelper {
   effect: Effect = "confirm";
   effectAfterMs = 4_000;
   /** Override the set_locked reply; return "hold" to answer by hand. */
-  setLocked: ((params: { deviceId: string }) => RpcResult<"set_locked"> | "hold") | null = null;
+  setLocked: ((params: { deviceId: string; locked: boolean }) => RpcResult<"set_locked"> | "hold") | null = null;
   /** Override the list_locks reply; return "hold" to answer by hand. */
   list: (() => RpcResult<"list_locks"> | "hold") | null = null;
   held: Array<Held<"set_locked"> | Held<"list_locks">> = [];
@@ -77,7 +79,7 @@ class FakeHelper extends EventEmitter implements CommandHelper {
       this.emit("settled", { method, generation: this.generation, late: false, via: "response" });
     };
     return new Promise((resolve) => {
-      const reply = method === "set_locked" ? this.setLockedReply(params as { deviceId: string }) : this.listReply();
+      const reply = method === "set_locked" ? this.setLockedReply(params as { deviceId: string; locked: boolean }) : this.listReply();
       if (reply === "hold") {
         this.held.push({ method, params, resolve: (r: RpcResult<never>) => settle(r, resolve) } as Held<"set_locked">);
         return;
@@ -86,24 +88,26 @@ class FakeHelper extends EventEmitter implements CommandHelper {
     });
   }
 
-  private setLockedReply(params: { deviceId: string }): RpcResult<"set_locked"> | "hold" {
+  private setLockedReply(params: { deviceId: string; locked: boolean }): RpcResult<"set_locked"> | "hold" {
     if (this.setLocked) return this.setLocked(params);
-    return this.accept(params.deviceId);
+    return this.accept(params.deviceId, params.locked);
   }
 
   /** The default helper behaviour: a fresh pre-read, then accepted (or already). */
-  accept(id: string): RpcResult<"set_locked"> {
+  accept(id: string, locked = true): RpcResult<"set_locked"> {
     const fetchSeq = ++this.seq;
     const pre = this.snapshot(id, fetchSeq);
-    if (pre.lockState === "locked") return { ok: true, result: { outcome: "already", snapshot: pre, fetchSeq }, generation: this.generation };
+    const want: LockState = locked ? "locked" : "unlocked";
+    const opposite: LockState = locked ? "unlocked" : "locked";
+    if (pre.lockState === want) return { ok: true, result: { outcome: "already", snapshot: pre, fetchSeq }, generation: this.generation };
     const l = this.locks.get(id)!;
     const effect = this.effect;
     setTimeout(() => {
       const now = Date.now();
-      if (effect === "confirm") Object.assign(l, { state: "locked", stamp: now, action: "remote" });
+      if (effect === "confirm") Object.assign(l, { state: want, stamp: now, action: "remote" });
       else if (effect === "jam") Object.assign(l, { state: "jammed", stamp: now, action: "remote" });
       else if (effect === "query") Object.assign(l, { stamp: now, action: "cloud_query" });
-      else if (effect === "opposite") Object.assign(l, { state: "unlocked", stamp: now, action: "thumbturn" });
+      else if (effect === "opposite") Object.assign(l, { state: opposite, stamp: now, action: "thumbturn" });
     }, this.effectAfterMs);
     return {
       ok: true,
@@ -143,6 +147,8 @@ let helperPresent: boolean;
 let resumed: boolean[];
 let ended: string[];
 let readFailures: RpcFailure[];
+/** Whether the controller under test was built with unlock enabled. */
+let unlockOn: boolean;
 
 /** Add (or reset) a synthetic lock and apply a full list, as a poll would; `snapOver` patches only this lock's snapshot. */
 function addLock(id: string, over: Partial<FakeLock> = {}, snapOver: Parameters<typeof snap>[0] = {}): void {
@@ -189,6 +195,14 @@ beforeEach(() => {
   resumed = [];
   ended = [];
   readFailures = [];
+  makeController();
+  addLock(ID);
+});
+
+/** (Re)build the controller; M5b tests pass `unlockEnabled: true`. */
+function makeController(extra: Partial<CommandControllerOptions> = {}): void {
+  ctl?.stop();
+  unlockOn = extra.unlockEnabled === true;
   ctl = new CommandController({
     log,
     helper: () => (helperPresent ? helper : null),
@@ -201,25 +215,29 @@ beforeEach(() => {
     changed: () => undefined,
     ended: (id) => void ended.push(id),
     resumePolling: (readNow) => void resumed.push(readNow),
+    ...extra,
   });
-  addLock(ID);
-});
+}
 
 afterEach(() => {
   ctl.stop();
   vi.useRealTimers();
   for (const c of helper.calls.filter((x) => x.method === "set_locked")) {
-    expect(c.params).toEqual({ deviceId: expect.any(String), locked: true, allowUnlock: false });
+    if (c.params.locked === true) {
+      expect(c.params).toEqual({ deviceId: expect.any(String), locked: true, allowUnlock: false });
+    } else {
+      expect(unlockOn).toBe(true);
+      expect(c.params).toEqual({ deviceId: expect.any(String), locked: false, allowUnlock: true });
+    }
   }
   expect(log.text()).not.toContain(ID);
   expect(log.text()).not.toContain(ID2);
 });
 
-describe("M5a constants", () => {
-  it("unlock is disabled and never allowed on the wire; the timeout is 30 s", () => {
-    expect(UNLOCK_ENABLED).toBe(false);
-    expect(ALLOW_UNLOCK).toBe(false);
+describe("constants", () => {
+  it("hold 5 s, timeout 30 s, the confirmation schedule, a 10 min late-change watch", () => {
     expect(HOLD_MS).toBe(5_000);
+    expect(LATE_WATCH_MS).toBe(10 * 60_000);
     expect(COMMAND_TIMEOUT_MS).toBe(30_000);
     expect(CONFIRM_SCHEDULE_MS).toEqual([3_000, 6_000, 10_000, 15_000, 22_000, 30_000]);
   });
@@ -232,12 +250,13 @@ describe("M5a constants", () => {
 });
 
 describe("fast checks in onSet (§4.2)", () => {
-  it("unlock is refused first, sends nothing, and is logged at most every 10 minutes", async () => {
+  it("by default (no unlockEnabled) unlock is refused first, sends nothing, and is logged at most every 10 minutes", async () => {
+    addLock(ID, { state: "locked" });
     canCommand = false; // even when nothing else would allow a command
     for (let i = 0; i < 3; i++) await expect(ctl.handleSet(ID, "unsecured")).rejects.toMatchObject({ status: "not_allowed" });
     expect(helper.calls).toEqual([]);
     const lines = log.at("info").filter((m) => m.includes("asked to unlock"));
-    expect(lines).toEqual([`${logId(ID)}: HomeKit asked to unlock. Unlock is not available in this version; nothing was sent.`]);
+    expect(lines).toEqual([`${logId(ID)}: HomeKit asked to unlock. Unlock is off in the plugin settings (Disable unlock); nothing was sent.`]);
     await vi.advanceTimersByTimeAsync(10 * 60_000);
     await expect(ctl.handleSet(ID, "unsecured")).rejects.toBeInstanceOf(CommandError);
     expect(log.at("info").filter((m) => m.includes("asked to unlock"))).toHaveLength(2);
@@ -356,7 +375,7 @@ describe("outcomes without confirmation (§8)", () => {
     expect(helper.count("list_locks")).toBe(6);
     expect(rec().command).toBeNull();
     expect(ev()).toMatchObject({ current: "unsecured", target: "unsecured" });
-    expect(log.at("warn")).toContain(`${logId(ID)} did not confirm LOCKED within 30 s (last read: UNSECURED, contact not advanced). No retry; the lock may still change.`);
+    expect(log.at("warn")).toContain(`${logId(ID)} did not confirm LOCKED within 30 s (last read: UNSECURED, contact not advanced; last action: thumbturn). No retry; the lock may still lock later.`);
     await vi.advanceTimersByTimeAsync(10 * 60_000);
     expect(helper.count("set_locked")).toBe(1);
     expect(helper.count("list_locks")).toBe(6);
@@ -366,7 +385,7 @@ describe("outcomes without confirmation (§8)", () => {
     helper.effect = "query";
     void ctl.handleSet(ID, "secured");
     await vi.advanceTimersByTimeAsync(30_000);
-    expect(log.at("warn")).toContain(`${logId(ID)} did not confirm LOCKED within 30 s (last read: UNSECURED, contact advanced). No retry; the lock may still change.`);
+    expect(log.at("warn")).toContain(`${logId(ID)} did not confirm LOCKED within 30 s (last read: UNSECURED, contact advanced; last action: thumbturn). No retry; the lock may still lock later.`);
     expect(rec().actionKind).toBe("thumbturn"); // E7: the query did not overwrite the last real action
   });
 
@@ -377,7 +396,7 @@ describe("outcomes without confirmation (§8)", () => {
     expect(rec().command).not.toBeNull();
     await vi.advanceTimersByTimeAsync(24_000);
     expect(helper.count("list_locks")).toBe(6);
-    expect(log.at("warn").some((m) => m.includes("did not confirm LOCKED within 30 s (last read: UNSECURED, contact advanced)"))).toBe(true);
+    expect(log.at("warn").some((m) => m.includes("did not confirm LOCKED within 30 s (last read: UNSECURED, contact advanced; last action: thumbturn)"))).toBe(true);
     expect(helper.count("set_locked")).toBe(1);
   });
 
@@ -440,7 +459,8 @@ describe("outcomes without confirmation (§8)", () => {
     helper.locks.get(ID)!.action = "remote";
     poll();
     expect(ev()).toMatchObject({ current: "secured", target: "secured", uncertain: null });
-    expect(log.at("info")).toContain(`${logId(ID)} now SECURED (reported by the Schlage cloud after a lock request with unknown outcome; last action: remote).`);
+    // The clearing read also reached the target by a remote action: the late-change note (F9), info for lock.
+    expect(log.at("info")).toContain(`${logId(ID)} now SECURED (reported by the Schlage cloud after a lock request with unknown outcome; last action: remote). This may be that request arriving late.`);
     expect(helper.count("set_locked")).toBe(1);
   });
 
@@ -487,12 +507,17 @@ describe("outcomes without confirmation (§8)", () => {
     expect(ev().current).toBe("unknown");
   });
 
-  it("a new lock request during an unknown outcome is a fresh user action (E6)", async () => {
+  it("a new lock request during an unknown outcome is a fresh user action (E6); UNKNOWN stays until its fresh pre-read (F9a)", async () => {
     helper.setLocked = () => ({ ok: false, error: failure("cloud", null, true, true), generation: 1 });
     await expect(ctl.handleSet(ID, "secured")).rejects.toBeInstanceOf(CommandError);
     helper.setLocked = null;
     void ctl.handleSet(ID, "secured");
+    // M5a cleared the unknown here and showed a stale snapshot; now it stays until a fresh read.
+    expect(rec().command).toEqual({ kind: "unknown", target: "secured" });
+    expect(ev()).toMatchObject({ current: "unknown", target: "secured" });
+    await settle(); // the accepted reply carries the helper's fresh pre-write read
     expect(rec().command).toEqual({ kind: "active", target: "secured" });
+    expect(ev()).toMatchObject({ current: "unsecured", target: "secured" });
     await vi.advanceTimersByTimeAsync(6_000);
     expect(ev().current).toBe("secured");
     expect(helper.count("set_locked")).toBe(2);
@@ -655,5 +680,556 @@ describe("shutdown", () => {
     expect(helper.count("list_locks")).toBe(0);
     await expect(ctl.handleSet(ID, "secured")).rejects.toMatchObject({ status: "communication" }); // nothing new after stop
     expect(helper.count("set_locked")).toBe(1);
+  });
+});
+
+// ======================================================================== M5b
+
+/** Turn unlock on and start from a locked lock. */
+function unlockSetup(extra: Partial<CommandControllerOptions> = {}): void {
+  makeController({ unlockEnabled: true, ...extra });
+  addLock(ID, { state: "locked" });
+}
+
+/** The `locked` value of every set_locked sent so far, in order. */
+function writes(): boolean[] {
+  return helper.calls.filter((c) => c.method === "set_locked").map((c) => c.params.locked as boolean);
+}
+
+/** The first set_locked is held (answered by hand); later ones use the default helper. */
+function holdFirstWrite(): void {
+  let n = 0;
+  helper.setLocked = (p) => (++n === 1 ? "hold" : helper.accept(p.deviceId, p.locked));
+}
+
+describe("M5b: the opt-in at layer 1 and 2", () => {
+  it("unlockEnabled sends one unlock with allowUnlock true and confirms it by an own read (O1)", async () => {
+    unlockSetup();
+    const t = track(ctl.handleSet(ID, "unsecured"));
+    expect(rec().command).toEqual({ kind: "active", target: "unsecured" });
+    expect(ev()).toMatchObject({ current: "secured", target: "unsecured" }); // the request never sets current
+    await settle();
+    expect(t.state()).toBe("ok");
+    expect(helper.calls[0]!.params).toEqual({ deviceId: ID, locked: false, allowUnlock: true });
+    expect(log.at("info")).toContain(`${logId(ID)}: HomeKit asked to unlock.`);
+    expect(log.at("info")).toContain(`${logId(ID)}: unlock request accepted by the Schlage cloud after 0.0 s; confirming.`);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(ev().current).toBe("secured");
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(ev()).toMatchObject({ current: "unsecured", target: "unsecured" });
+    expect(log.at("info")).toContain(`${logId(ID)} now UNLOCKED (reported after HomeKit unlock request; last action: remote; 6.0 s).`);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(writes()).toEqual([false]);
+  });
+
+  it("a lock request still carries allowUnlock false when unlock is on", async () => {
+    makeController({ unlockEnabled: true });
+    void ctl.handleSet(ID, "secured");
+    await settle();
+    expect(helper.calls[0]!.params).toEqual({ deviceId: ID, locked: true, allowUnlock: false });
+  });
+
+  it("a helper whose unlock setting disagreed (F1): unlock refused first, with its own line", async () => {
+    unlockSetup({ helperUnlockAgrees: () => false });
+    await expect(ctl.handleSet(ID, "unsecured")).rejects.toMatchObject({ status: "not_allowed" });
+    expect(helper.calls).toEqual([]);
+    expect(log.at("info")).toContain(`${logId(ID)}: HomeKit asked to unlock. Unlock is refused because the Schlage helper's unlock setting did not match the plugin's; nothing was sent.`);
+    await expect(ctl.handleSet(ID, "secured")).resolves.toBeUndefined(); // locking is unaffected
+  });
+
+  it("unlockEnabled must be the boolean true", async () => {
+    makeController({ unlockEnabled: "true" as unknown as boolean });
+    unlockOn = false; // the invariant: nothing may reach the helper
+    addLock(ID, { state: "locked" });
+    await expect(ctl.handleSet(ID, "unsecured")).rejects.toMatchObject({ status: "not_allowed" });
+    expect(helper.calls).toEqual([]);
+  });
+
+  it.each([
+    ["not signed in", () => void (canCommand = false), "communication"],
+    ["not allowlisted", () => addLock(ID, { state: "locked" }, { commandPolicy: "not_allowlisted" }), "not_allowed"],
+    ["stale command clock", () => addLock(ID, { state: "locked", stamp: Date.now() - 7_320_001 }), "not_allowed"],
+  ])("an opted-in unlock still needs the other fast checks (%s)", async (_label, make, status) => {
+    unlockSetup();
+    make();
+    await expect(ctl.handleSet(ID, "unsecured")).rejects.toMatchObject({ status });
+    expect(helper.calls).toEqual([]);
+    expect(log.at("info").some((m) => m.includes("HomeKit unlock request refused"))).toBe(true);
+  });
+
+  it.each([["jammed"], ["unknown"]] as const)("a %s current state does not block an unlock (F7)", async (state) => {
+    unlockSetup();
+    addLock(ID, { state });
+    await expect(ctl.handleSet(ID, "unsecured")).resolves.toBeUndefined();
+    expect(writes()).toEqual([false]);
+  });
+});
+
+describe("M5b: the queue table (§5.3)", () => {
+  it("lock confirming + unlock → RESOURCE_BUSY, nothing sent", async () => {
+    unlockSetup();
+    addLock(ID, { state: "unlocked" });
+    void ctl.handleSet(ID, "secured");
+    await settle();
+    await expect(ctl.handleSet(ID, "unsecured")).rejects.toMatchObject({ status: "busy" });
+    expect(log.at("info")).toContain(`${logId(ID)}: HomeKit asked to unlock while a lock request is in progress; refused (an unlock is never queued). Nothing was sent.`);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(writes()).toEqual([true]);
+    expect(ev().current).toBe("secured");
+  });
+
+  it("lock queued (worker busy) + unlock → RESOURCE_BUSY; the lock goes out later alone", async () => {
+    unlockSetup();
+    addLock(ID, { state: "unlocked" });
+    helper.busy.command = true;
+    void ctl.handleSet(ID, "secured");
+    await expect(ctl.handleSet(ID, "unsecured")).rejects.toMatchObject({ status: "busy" });
+    helper.busy.command = false;
+    ctl.pump();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(writes()).toEqual([true]);
+  });
+
+  it("unlock queued (not sent) + lock → the unlock is cancelled (F5) and only the lock is sent", async () => {
+    unlockSetup();
+    helper.busy.command = true;
+    const u = track(ctl.handleSet(ID, "unsecured"));
+    const l = track(ctl.handleSet(ID, "secured"));
+    await settle();
+    expect(u.state()).toBe("busy");
+    expect(log.at("info")).toContain(`${logId(ID)}: unlock request cancelled before sending: a lock request replaced it. Nothing was sent.`);
+    expect(rec().command).toEqual({ kind: "active", target: "secured" });
+    helper.busy.command = false;
+    ctl.pump();
+    await settle();
+    expect(l.state()).toBe("ok");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(writes()).toEqual([true]); // already locked: "already", no unlock ever
+  });
+
+  it("unlock confirming + lock → pending lock (E5): sent only after the unlock finished, as its own request", async () => {
+    unlockSetup();
+    void ctl.handleSet(ID, "unsecured");
+    await settle();
+    await vi.advanceTimersByTimeAsync(1_000);
+    const l = track(ctl.handleSet(ID, "secured"));
+    expect(log.at("info")).toContain(`${logId(ID)}: HomeKit asked to lock while an unlock request is in progress; the lock request will be sent when the unlock has finished.`);
+    await vi.advanceTimersByTimeAsync(4_999); // +5.999 s: the unlock has not confirmed yet
+    expect(writes()).toEqual([false]);
+    expect(rec().command).toEqual({ kind: "active", target: "secured" });
+    expect(rec().command).toEqual({ kind: "active", target: "secured" }); // the newest request's target
+    expect(ev()).toMatchObject({ current: "secured", target: "secured" });
+    expect(l.state()).toBe("pending");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(l.state()).toBe("ok"); // HomeKit answered 5 s after its tap (+6 s); the unlock confirmed at +6 s
+    const confirmedAt = log.entries.findIndex((x) => x.message.includes("now UNLOCKED"));
+    expect(confirmedAt).toBeGreaterThanOrEqual(0);
+    await settle();
+    expect(writes()).toEqual([false, true]);
+    const promotedAt = log.entries.findIndex((x) => x.message.includes("sending the queued lock request"));
+    expect(promotedAt).toBeGreaterThan(confirmedAt);
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(ev()).toMatchObject({ current: "secured", target: "secured" });
+    expect(rec().command).toBeNull();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(writes()).toEqual([false, true]);
+  });
+
+  it("unlock writing + lock → pending lock too", async () => {
+    unlockSetup();
+    holdFirstWrite();
+    void ctl.handleSet(ID, "unsecured");
+    await settle();
+    void ctl.handleSet(ID, "secured");
+    helper.answer("set_locked", helper.accept(ID, false));
+    await vi.advanceTimersByTimeAsync(6_000);
+    await settle();
+    expect(writes()).toEqual([false, true]);
+  });
+
+  it("unlock in progress + unlock → join: one write", async () => {
+    unlockSetup();
+    const a = ctl.handleSet(ID, "unsecured");
+    expect(ctl.handleSet(ID, "unsecured")).toBe(a); // queued
+    await settle();
+    const c = track(ctl.handleSet(ID, "unsecured")); // confirming
+    await settle();
+    expect(c.state()).toBe("ok");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(writes()).toEqual([false]);
+  });
+
+  it("unlock + pending lock + lock → join the pending lock", async () => {
+    unlockSetup();
+    void ctl.handleSet(ID, "unsecured");
+    await settle();
+    const a = ctl.handleSet(ID, "secured");
+    expect(ctl.handleSet(ID, "secured")).toBe(a);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(writes()).toEqual([false, true]);
+  });
+
+  it("unlock + pending lock + unlock → RESOURCE_BUSY; the pending lock stays", async () => {
+    unlockSetup();
+    void ctl.handleSet(ID, "unsecured");
+    await settle();
+    void ctl.handleSet(ID, "secured");
+    await expect(ctl.handleSet(ID, "unsecured")).rejects.toMatchObject({ status: "busy" });
+    expect(log.at("info")).toContain(`${logId(ID)}: HomeKit asked to unlock while a lock request is waiting; refused (an unlock is never queued). Nothing was sent.`);
+    expect(rec().command).toEqual({ kind: "active", target: "secured" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(writes()).toEqual([false, true]);
+    expect(ev().current).toBe("secured");
+  });
+
+  it("unknown outcome + unlock → RESOURCE_BUSY until a fresh read clears it (F6)", async () => {
+    unlockSetup();
+    addLock(ID, { state: "unlocked" });
+    helper.setLocked = () => ({ ok: false, error: failure("cloud", null, true, true), generation: 1 });
+    await expect(ctl.handleSet(ID, "secured")).rejects.toMatchObject({ status: "communication" });
+    helper.setLocked = null;
+    await expect(ctl.handleSet(ID, "unsecured")).rejects.toMatchObject({ status: "busy" });
+    expect(log.at("info")).toContain(`${logId(ID)}: HomeKit asked to unlock while the last request's outcome is unknown (until the next fresh read); refused (an unlock is never queued). Nothing was sent.`);
+    Object.assign(helper.locks.get(ID)!, { state: "locked", stamp: Date.now(), action: "remote" });
+    poll();
+    expect(ev().current).toBe("secured");
+    await expect(ctl.handleSet(ID, "unsecured")).resolves.toBeUndefined();
+    expect(writes()).toEqual([true, false]);
+  });
+
+  it("unknown outcome + lock → a new command (E6)", async () => {
+    unlockSetup();
+    holdFirstWrite();
+    void ctl.handleSet(ID, "unsecured");
+    await settle();
+    helper.answer("set_locked", { ok: false, error: failure("cloud", null, true, true), generation: 1 });
+    await settle();
+    expect(ev().current).toBe("unknown");
+    await expect(ctl.handleSet(ID, "secured")).resolves.toBeUndefined();
+    expect(writes()).toEqual([false, true]);
+  });
+});
+
+describe("M5b: send windows (§5.4)", () => {
+  it("an unlock still queued at the end of the 5 s hold is dropped with RESOURCE_BUSY and never sent later (F3)", async () => {
+    unlockSetup();
+    helper.busy.command = true; // another lock's straggling write holds the worker
+    const t = track(ctl.handleSet(ID, "unsecured"));
+    await vi.advanceTimersByTimeAsync(HOLD_MS - 1);
+    expect(t.state()).toBe("pending");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(t.state()).toBe("busy");
+    expect(rec().command).toBeNull();
+    expect(ev()).toMatchObject({ current: "secured", target: "secured" });
+    expect(log.at("warn")).toContain(`${logId(ID)}: unlock request not sent within 5 s (the Schlage helper was busy or not ready); dropped, because an unlock is never sent after HomeKit has its answer. Nothing was sent.`);
+    helper.busy.command = false;
+    helper.emit("settled", { method: "set_locked" });
+    ctl.pump();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(writes()).toEqual([]);
+  });
+
+  it("an unlock sent before 5 s but answered later: HomeKit gets OK at 5 s; nothing is sent twice", async () => {
+    unlockSetup();
+    holdFirstWrite();
+    const t = track(ctl.handleSet(ID, "unsecured"));
+    await vi.advanceTimersByTimeAsync(HOLD_MS);
+    expect(t.state()).toBe("ok");
+    helper.answer("set_locked", helper.accept(ID, false));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(writes()).toEqual([false]);
+    expect(ev().current).toBe("unsecured");
+  });
+
+  it("an unlock waiting while signed out is dropped at 5 s, not sent at sign-in", async () => {
+    unlockSetup();
+    helper.busy.command = true;
+    void ctl.handleSet(ID, "unsecured");
+    canCommand = false;
+    helper.busy.command = false;
+    await vi.advanceTimersByTimeAsync(HOLD_MS);
+    canCommand = true;
+    ctl.pump();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(writes()).toEqual([]);
+  });
+
+  it("a pending lock's 30 s window starts when the unlock finishes (F4), not at the tap", async () => {
+    unlockSetup();
+    helper.effect = "never";
+    void ctl.handleSet(ID, "unsecured");
+    await settle();
+    await vi.advanceTimersByTimeAsync(2_000);
+    void ctl.handleSet(ID, "secured"); // tapped at +2 s; E4 would drop it at +32 s
+    await vi.advanceTimersByTimeAsync(28_000); // +30 s: the unlock times out
+    expect(log.at("warn").some((m) => m.includes("did not confirm UNLOCKED within 30 s"))).toBe(true);
+    await settle();
+    expect(writes()).toEqual([false, true]);
+  });
+
+  it("a pending lock not sent within 30 s after the unlock finished is dropped, with a check-the-door warning", async () => {
+    unlockSetup();
+    holdFirstWrite();
+    void ctl.handleSet(ID, "unsecured");
+    await settle();
+    void ctl.handleSet(ID, "secured");
+    // A soft timeout: unknown outcome, the worker stays busy until the real reply.
+    helper.held[0]!.resolve({ ok: false, error: failure("local", "timeout", true), generation: 1 } as never);
+    helper.busy.command = true;
+    await settle();
+    expect(log.at("info")).toContain(`${logId(ID)}: the unlock request has finished; sending the queued lock request.`);
+    await vi.advanceTimersByTimeAsync(COMMAND_TIMEOUT_MS - 1);
+    expect(rec().command).toEqual({ kind: "unknown", target: "secured" });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(log.at("warn")).toContain(`${logId(ID)}: queued lock request not sent within 30 s after the unlock finished (the Schlage helper was busy or not ready); dropped. The door may be unlocked. Check it.`);
+    helper.busy.command = false;
+    ctl.pump();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(writes()).toEqual([false]);
+  });
+});
+
+describe("M5b: the pending lock runs after every unlock outcome (E5, F8)", () => {
+  type Answer = (now: number) => RpcResult<"set_locked"> | "effect";
+  const cases: Array<[string, Effect, Answer, string]> = [
+    ["confirmed", "confirm", () => "effect", "now UNLOCKED"],
+    ["jammed", "jam", () => "effect", "reported JAMMED after an unlock request"],
+    ["timed out", "never", () => "effect", "did not confirm UNLOCKED within 30 s"],
+    ["refused", "confirm", () => ({ ok: true, result: { outcome: "refused", reason: "disconnected", fetchSeq: ++helper.seq }, generation: 1 }), "unlock request refused by the fresh check (disconnected)"],
+    ["already", "confirm", () => {
+      helper.locks.get(ID)!.state = "unlocked";
+      const fetchSeq = ++helper.seq;
+      return { ok: true, result: { outcome: "already", snapshot: helper.snapshot(ID, fetchSeq), fetchSeq }, generation: 1 };
+    }, "already UNLOCKED (fresh read; no unlock request sent)"],
+    ["failed before the write", "confirm", () => ({ ok: false, error: failure("session_expired", null, false, false), generation: 1 }), "unlock request failed before anything was sent"],
+    ["unknown", "confirm", () => ({ ok: false, error: failure("cloud", null, true, true), generation: 1 }), "unlock request outcome unknown (cloud)"],
+  ];
+
+  it.each(cases)("%s", async (_label, effect, answer, line) => {
+    unlockSetup();
+    holdFirstWrite();
+    helper.effect = effect;
+    void ctl.handleSet(ID, "unsecured");
+    await settle();
+    const l = track(ctl.handleSet(ID, "secured"));
+    const a = answer(Date.now());
+    helper.answer("set_locked", a === "effect" ? helper.accept(ID, false) : a);
+    helper.effect = "confirm";
+    await vi.advanceTimersByTimeAsync(36_000);
+    expect(log.text()).toContain(line);
+    const outcomeAt = log.entries.findIndex((x) => x.message.includes(line));
+    const promotedAt = log.entries.findIndex((x) => x.message.includes("sending the queued lock request"));
+    expect(promotedAt).toBeGreaterThan(outcomeAt);
+    expect(writes()).toEqual([false, true]);
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(l.state()).toBe("ok");
+    expect(rec().command).toBeNull();
+    expect(ev().current).toBe("secured");
+    expect(writes()).toEqual([false, true]);
+  });
+
+  it("unknown with the worker still busy: the pending lock waits until the write really settled", async () => {
+    unlockSetup();
+    holdFirstWrite();
+    void ctl.handleSet(ID, "unsecured");
+    await settle();
+    void ctl.handleSet(ID, "secured");
+    helper.held[0]!.resolve({ ok: false, error: failure("local", "timeout", true), generation: 1 } as never);
+    helper.busy.command = true;
+    await settle();
+    expect(writes()).toEqual([false]);
+    expect(ev()).toMatchObject({ current: "unknown", target: "secured" }); // F9a, pending lock's target
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(writes()).toEqual([false]);
+    helper.busy.command = false;
+    helper.emit("settled", { method: "set_locked" });
+    ctl.pump();
+    await settle();
+    expect(writes()).toEqual([false, true]);
+  });
+});
+
+describe("M5b: unlock outcomes (§8)", () => {
+  it("jammed after an unlock: JAMMED, target back, no retry", async () => {
+    unlockSetup();
+    helper.effect = "jam";
+    void ctl.handleSet(ID, "unsecured");
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(ev()).toMatchObject({ current: "jammed", target: "secured" });
+    expect(log.at("warn")).toContain(`${logId(ID)} reported JAMMED after an unlock request (6.0 s). Check the door; no retry.`);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(writes()).toEqual([false]);
+  });
+
+  it("the opposite state (relocked by hand) keeps reading, then times out naming the last action", async () => {
+    unlockSetup();
+    helper.effect = "opposite";
+    void ctl.handleSet(ID, "unsecured");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(log.at("warn")).toContain(`${logId(ID)} did not confirm UNLOCKED within 30 s (last read: SECURED, contact advanced; last action: thumbturn). No retry; the lock may still unlock later.`);
+    expect(ev()).toMatchObject({ current: "secured", target: "secured" });
+    expect(writes()).toEqual([false]);
+  });
+
+  it("unknown after an unlock: UNKNOWN, says the door may be unlocked, kicks a read, never retries", async () => {
+    unlockSetup();
+    helper.setLocked = () => ({ ok: false, error: failure("cloud", null, true, true), generation: 1 });
+    await expect(ctl.handleSet(ID, "unsecured")).rejects.toMatchObject({ status: "communication" });
+    expect(ev()).toMatchObject({ current: "unknown", target: "secured" });
+    expect(log.at("warn")).toContain(`${logId(ID)}: unlock request outcome unknown (cloud) after 0.0 s. Not retried; the door may be unlocked. Showing Unknown until the next fresh read.`);
+    expect(resumed).toEqual([true]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(writes()).toEqual([false]);
+  });
+
+  it("already unlocked on the fresh read: no write, no confirmation reads", async () => {
+    unlockSetup();
+    helper.locks.get(ID)!.state = "unlocked";
+    await expect(ctl.handleSet(ID, "unsecured")).resolves.toBeUndefined();
+    expect(log.at("info")).toContain(`${logId(ID)} already UNLOCKED (fresh read; no unlock request sent).`);
+    expect(ev().current).toBe("unsecured");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(helper.count("list_locks")).toBe(0);
+  });
+
+  it("refused by the helper's fresh check: NOT_ALLOWED, nothing sent", async () => {
+    unlockSetup();
+    helper.setLocked = () => ({ ok: true, result: { outcome: "refused", reason: "unlock_not_allowed", fetchSeq: ++helper.seq }, generation: 1 });
+    await expect(ctl.handleSet(ID, "unsecured")).rejects.toMatchObject({ status: "not_allowed" });
+    expect(log.at("warn")).toContain(`${logId(ID)}: unlock request refused by the fresh check (unlock not allowed); 0.0 s. Nothing was sent.`);
+    expect(ev()).toMatchObject({ current: "secured", target: "secured" });
+  });
+});
+
+describe("M5b: an unknown outcome survives a new command until a counted read (F9a)", () => {
+  it("unknown unlock + pending lock: UNKNOWN with the lock's target, until the lock's own fresh pre-read", async () => {
+    unlockSetup();
+    let n = 0;
+    helper.setLocked = (p) => (++n <= 2 ? "hold" : helper.accept(p.deviceId, p.locked));
+    void ctl.handleSet(ID, "unsecured");
+    await settle();
+    void ctl.handleSet(ID, "secured");
+    helper.answer("set_locked", { ok: false, error: failure("cloud", null, true, true), generation: 1 });
+    await settle();
+    // M5a would have shown the stale snapshot (SECURED) here, with the door possibly open.
+    expect(ev()).toMatchObject({ current: "unknown", target: "secured", uncertain: "command_outcome_unknown" });
+    expect(writes()).toEqual([false, true]); // the lock is being written; its reply not yet in
+    // The unlock did land: the lock's fresh pre-write read sees it.
+    Object.assign(helper.locks.get(ID)!, { state: "unlocked", stamp: Date.now(), action: "remote" });
+    helper.answer("set_locked", helper.accept(ID, true));
+    await settle();
+    expect(ev()).toMatchObject({ current: "unsecured", target: "secured", uncertain: null });
+    expect(log.at("info").some((m) => m.startsWith(`${logId(ID)} now UNSECURED (reported by the Schlage cloud after an unlock request with unknown outcome`))).toBe(true);
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(ev().current).toBe("secured");
+  });
+
+  it("a poll sent before the outcome never clears it, even with a command running", async () => {
+    unlockSetup();
+    addLock(ID, { state: "unlocked" });
+    const before = ctl.readTicket();
+    helper.setLocked = () => ({ ok: false, error: failure("cloud", null, true, true), generation: 1 });
+    await expect(ctl.handleSet(ID, "secured")).rejects.toBeInstanceOf(CommandError);
+    helper.setLocked = () => "hold";
+    void ctl.handleSet(ID, "secured");
+    await settle();
+    const old = helper.readAll();
+    discovery.applyList(old, 1);
+    ctl.observe(old, 1, before);
+    expect(ev().current).toBe("unknown");
+    expect(ctl.owns(ID)).toBe(true);
+  });
+});
+
+describe("M5b: the late-change watch (F9)", () => {
+  /** An unlock that times out (the lock never moves). */
+  async function unconfirmedUnlock(): Promise<void> {
+    unlockSetup();
+    helper.effect = "never";
+    void ctl.handleSet(ID, "unsecured");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(log.at("warn").some((m) => m.includes("did not confirm UNLOCKED"))).toBe(true);
+  }
+
+  it("a remote unlock within 10 min after an unconfirmed unlock is a warning, logged once and marked logged", async () => {
+    await unconfirmedUnlock();
+    await vi.advanceTimersByTimeAsync(3 * 60_000);
+    ended = [];
+    Object.assign(helper.locks.get(ID)!, { state: "unlocked", stamp: Date.now(), action: "remote" });
+    poll();
+    expect(log.at("warn")).toContain(`${logId(ID)} now UNSECURED (reported by the Schlage cloud; last action: remote), 3.0 min after a HomeKit unlock request that did not confirm. This may be that request arriving late.`);
+    expect(ended).toEqual([ID]);
+    Object.assign(helper.locks.get(ID)!, { state: "locked", stamp: Date.now(), action: "remote" });
+    poll();
+    Object.assign(helper.locks.get(ID)!, { state: "unlocked", stamp: Date.now(), action: "remote" });
+    poll();
+    expect(log.at("warn").filter((m) => m.includes("arriving late"))).toHaveLength(1);
+  });
+
+  it("an unknown change (missed event) counts too", async () => {
+    await unconfirmedUnlock();
+    Object.assign(helper.locks.get(ID)!, { state: "unlocked", stamp: Date.now(), action: "unknown" });
+    poll();
+    expect(log.at("warn").some((m) => m.includes("arriving late"))).toBe(true);
+  });
+
+  it("a hand action is not reported, and it ends the watch", async () => {
+    await unconfirmedUnlock();
+    Object.assign(helper.locks.get(ID)!, { state: "unlocked", stamp: Date.now(), action: "thumbturn" });
+    poll();
+    Object.assign(helper.locks.get(ID)!, { state: "locked", stamp: Date.now(), action: "auto_lock" });
+    poll();
+    Object.assign(helper.locks.get(ID)!, { state: "unlocked", stamp: Date.now(), action: "remote" });
+    poll();
+    expect(log.text()).not.toContain("arriving late");
+  });
+
+  it("nothing is reported after 10 minutes", async () => {
+    await unconfirmedUnlock();
+    await vi.advanceTimersByTimeAsync(LATE_WATCH_MS + 1);
+    Object.assign(helper.locks.get(ID)!, { state: "unlocked", stamp: Date.now(), action: "remote" });
+    poll();
+    expect(log.text()).not.toContain("arriving late");
+  });
+
+  it("a stamp that did not advance, or the same state as before, is not a late change", async () => {
+    await unconfirmedUnlock();
+    Object.assign(helper.locks.get(ID)!, { state: "unlocked", action: "remote" }); // stamp unchanged
+    poll();
+    expect(log.text()).not.toContain("arriving late");
+  });
+
+  it("for a lock request it is an info line", async () => {
+    helper.effect = "never";
+    void ctl.handleSet(ID, "secured");
+    await vi.advanceTimersByTimeAsync(30_000);
+    Object.assign(helper.locks.get(ID)!, { state: "locked", stamp: Date.now(), action: "remote" });
+    poll();
+    expect(log.at("info").some((m) => m.includes("0.0 min after a HomeKit lock request that did not confirm. This may be that request arriving late."))).toBe(true);
+    expect(log.at("warn").some((m) => m.includes("arriving late"))).toBe(false);
+  });
+
+  it("an unknown unlock cleared by a poll that shows a remote unlock: one warning on the clearing line", async () => {
+    unlockSetup();
+    helper.setLocked = () => ({ ok: false, error: failure("cloud", null, true, true), generation: 1 });
+    await expect(ctl.handleSet(ID, "unsecured")).rejects.toBeInstanceOf(CommandError);
+    Object.assign(helper.locks.get(ID)!, { state: "unlocked", stamp: Date.now(), action: "remote" });
+    poll();
+    expect(log.at("warn")).toContain(`${logId(ID)} now UNSECURED (reported by the Schlage cloud after an unlock request with unknown outcome; last action: remote). This may be that request arriving late.`);
+    expect(log.text().match(/arriving late/g)).toHaveLength(1);
+  });
+
+  it("own confirmation reads of a later command never report, and a later confirmed unlock ends the watch", async () => {
+    await unconfirmedUnlock();
+    helper.effect = "confirm";
+    void ctl.handleSet(ID, "unsecured"); // the user taps again: a new request, confirmed by own reads
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(log.at("info").some((m) => m.includes("now UNLOCKED (reported after HomeKit unlock request"))).toBe(true);
+    Object.assign(helper.locks.get(ID)!, { state: "locked", stamp: Date.now(), action: "remote" });
+    poll();
+    Object.assign(helper.locks.get(ID)!, { state: "unlocked", stamp: Date.now(), action: "remote" });
+    poll();
+    expect(log.text()).not.toContain("arriving late");
+    expect(writes()).toEqual([false, false]);
   });
 });

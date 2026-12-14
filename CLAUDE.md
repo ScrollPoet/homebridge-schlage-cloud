@@ -4,7 +4,7 @@ Guidance for Claude Code and other contributors working in this repository.
 
 ## Project
 
-An unofficial Homebridge plugin that exposes Schlage Wi-Fi locks to Apple HomeKit through the Schlage cloud. It wraps the Python library pyschlage. Status: pre-alpha, lock only. The platform shows lock state and battery and can send lock commands, confirmed only by a later fresh read. Unlock is refused in four independent places (Node controller, `allowUnlock: false` on the wire, the helper's pre-write policy, the helper's backend); keep all four.
+An unofficial Homebridge plugin that exposes Schlage Wi-Fi locks to Apple HomeKit through the Schlage cloud. It wraps the Python library pyschlage. Status: pre-alpha. The platform shows lock state and battery and can send lock and unlock commands, confirmed only by a later fresh read. Unlock is off by default; unless the user opts in (`disableUnlock: false`), it is refused in four independent places (Node controller, `allowUnlock` on the wire, the helper's pre-write policy given `--unlock-enabled` at spawn, the helper's backend). Keep all four.
 
 ## Architecture
 

@@ -1,8 +1,10 @@
 /**
  * The Homebridge dynamic platform (plan §1, §3–§6): wires the Python
  * environment, the helper supervisor, sign-in, polling, discovery and the
- * accessories together. Commands (M5a, lock only) go through
- * `commandController.ts`; unlock is refused.
+ * accessories together. Commands go through `commandController.ts`. Unlock
+ * is refused unless the user opted in (`disableUnlock: false`); then the
+ * helper is started with `--unlock-enabled`, and its `hello` must agree
+ * (decision F1) or unlock stays refused until the plugin restarts.
  *
  * Start-up:
  *   constructor          parse the config; missing credentials → one error, nothing starts
@@ -23,7 +25,7 @@ import { Discovery, homeKitName, type LockRecord } from "./discovery.js";
 import { FetchOrder } from "./helper/fetchOrder.js";
 import { HelperClient, type RpcResult, type RpcMethod } from "./helper/helperClient.js";
 import { LoginBudget } from "./helper/loginBudget.js";
-import type { MethodMap } from "./helper/protocol.js";
+import type { HelloResult, MethodMap } from "./helper/protocol.js";
 import {
   ensurePythonEnvironment, installRetryDelayMs, PythonEnvError, storagePaths,
   type EnsureOptions, type LaunchSpec, type PythonEnvironment,
@@ -36,6 +38,14 @@ import { Redactor } from "./redact.js";
 import { fetchStaleAfterMs, parseSettings, type Settings } from "./settings.js";
 import { evaluate, nextBoundary, type Evaluation, type GlobalView } from "./stateMapping.js";
 import { actionText } from "./discovery.js";
+
+/** The helper's launch spec, with `--unlock-enabled` appended only when the user opted in (F1). */
+export function helperLaunchArgs(launch: LaunchSpec, unlockEnabled: boolean): LaunchSpec {
+  return unlockEnabled === true ? { ...launch, args: [...launch.args, UNLOCK_FLAG] } : launch;
+}
+
+/** The helper's only command-line argument (python/schlage_helper/__main__.py). */
+export const UNLOCK_FLAG = "--unlock-enabled";
 
 /** What the platform needs from the helper supervisor. `HelperClient` satisfies it. */
 export interface PlatformHelper extends EventEmitter, AuthHelper, PollHelper {
@@ -83,6 +93,8 @@ export class SchlagePlatform implements DynamicPlatformPlugin {
   private helperReady = false;
   private rebuilt = false;
   private stopped = false;
+  /** F1: a helper reported an unlock setting different from ours. Latched until restart. */
+  private unlockMismatch = false;
   private boundaryTimer: NodeJS.Timeout | null = null;
   private retryTimer: NodeJS.Timeout | null = null;
 
@@ -139,6 +151,8 @@ export class SchlagePlatform implements DynamicPlatformPlugin {
       this.commands = new CommandController({
         log: this.log,
         now: this.now,
+        unlockEnabled: s.unlockEnabled,
+        helperUnlockAgrees: () => !this.unlockMismatch,
         helper: () => (this.helperReady ? this.helperValue : null),
         canCommand: () => this.helperReady && (this.auth?.signedIn ?? false),
         record: (deviceId) => this.discovery.get(deviceId),
@@ -184,7 +198,9 @@ export class SchlagePlatform implements DynamicPlatformPlugin {
       const acc = this.accessories.get(rec.deviceId);
       if (acc) this.log.info(`${rec.logId} is "${acc.accessory.displayName}" in HomeKit.`);
     }
-    this.log.info("Lock requests from HomeKit are sent for supported locks; unlock requests are refused in this version.");
+    this.log.info(this.settings.unlockEnabled
+      ? "Unlock from HomeKit is ON for supported locks (disableUnlock is off). Lock and unlock requests are each sent once and never retried."
+      : "Unlock from HomeKit is off (disableUnlock is on, the default). Lock requests are sent for supported locks.");
     void this.startHelper(0);
   }
 
@@ -243,17 +259,19 @@ export class SchlagePlatform implements DynamicPlatformPlugin {
     if (this.stopped) return;
 
     this.fetchOrderValue = new FetchOrder();
+    const launch = helperLaunchArgs(env.launch, settings.unlockEnabled);
     const helper = this.deps.createHelper
-      ? this.deps.createHelper(env.launch, this.fetchOrderValue, this.log, this.redactor)
-      : new HelperClient({ launch: env.launch, log: this.log, fetchOrder: this.fetchOrderValue, redactor: this.redactor });
+      ? this.deps.createHelper(launch, this.fetchOrderValue, this.log, this.redactor)
+      : new HelperClient({ launch, log: this.log, fetchOrder: this.fetchOrderValue, redactor: this.redactor });
     this.helperValue = helper;
 
     helper.on("settled", (e: { method?: string }) => {
       // The command worker is free only once set_locked really settled (D11 guard).
       if (helper === this.helperValue && e.method === "set_locked") this.commands?.pump();
     });
-    helper.on("ready", () => {
+    helper.on("ready", (e?: { hello?: HelloResult }) => {
       if (helper !== this.helperValue || this.stopped) return;
+      this.checkHelperUnlock(e?.hello);
       this.helperReady = true;
       this.auth?.helperReady(helper);
       this.reevaluate();
@@ -278,6 +296,17 @@ export class SchlagePlatform implements DynamicPlatformPlugin {
       }
     });
     helper.start();
+  }
+
+  /** F1: the helper's own unlock setting (from its spawn flag) must match the plugin's. */
+  private checkHelperUnlock(hello: HelloResult | undefined): void {
+    const want = this.settings?.unlockEnabled ?? false;
+    if (hello?.unlockEnabled === want) {
+      this.log.info(`Helper unlock setting matches the plugin setting (${want ? "on" : "off"}).`);
+      return;
+    }
+    this.unlockMismatch = true;
+    this.log.error("Helper unlock setting does not match the plugin setting; unlock is refused until the plugin restarts.");
   }
 
   // ---------------------------------------------------------------- reads and accessories

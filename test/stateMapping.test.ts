@@ -134,7 +134,21 @@ describe("helpers", () => {
   });
 });
 
-describe("command overlay (M5a, design §7–§8)", () => {
+describe("command overlay (M5a design §7–§8; M5b §8.3, F9a)", () => {
+  // The M5b overlay table. The controller sets the overlay; stateMapping only maps it.
+  it.each([
+    // [label, snapshot state, overlay, expected current, expected target]
+    ["unknown, no command: UNKNOWN, pre-command target", "locked", { kind: "unknown", target: "secured" }, "unknown", "secured"],
+    ["unknown + a new (or pending) lock: UNKNOWN, the lock's target", "locked", { kind: "unknown", target: "secured" }, "unknown", "secured"],
+    ["unknown after an unlock, a stale LOCKED snapshot: still UNKNOWN, never SECURED", "locked", { kind: "unknown", target: "secured" }, "unknown", "secured"],
+    ["active unlock, no unknown: current from the snapshot, the unlock's target", "locked", { kind: "active", target: "unsecured" }, "secured", "unsecured"],
+    ["unlock + pending lock: the newest request's target", "locked", { kind: "active", target: "secured" }, "secured", "secured"],
+    ["no command: the M4 table", "unlocked", null, "unsecured", "unsecured"],
+  ] as const)("%s", (_label, lockState, command, current, target) => {
+    const v = view({ s: { lockState }, lastKnownTarget: reportedTarget({ lockState } as never) ?? null, command });
+    expect(evaluate(v, G, NOW)).toMatchObject({ current, target });
+  });
+
   it("an active command shows its target and never changes current", () => {
     const v = view({ s: { lockState: "unlocked" }, lastKnownTarget: "unsecured", command: { kind: "active", target: "secured" } });
     expect(evaluate(v, G, NOW)).toMatchObject({ unavailable: null, uncertain: null, current: "unsecured", target: "secured" });

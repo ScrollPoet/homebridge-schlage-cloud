@@ -2,7 +2,7 @@
   "pluginAlias": "SchlageCloud",
   "pluginType": "platform",
   "singular": true,
-  "headerDisplay": "**Unofficial.** Not affiliated with or endorsed by Schlage, Allegion, Home Assistant or the pyschlage maintainer.\n\n**This version is read-only:** it shows lock state and battery level. Lock and unlock requests from HomeKit are refused.\n\n**First start downloads software.** The plugin builds a private Python environment in Homebridge storage and downloads hash-pinned packages (about 70 MB) from PyPI. It needs CPython 3.11 to 3.15. Windows and 32-bit ARM Linux are not supported.\n\nRunning this plugin as a **child bridge** is recommended.",
+  "headerDisplay": "**Unofficial.** Not affiliated with or endorsed by Schlage, Allegion, Home Assistant or the pyschlage maintainer.\n\n**Lock and unlock.** The plugin shows lock state and battery level and can lock supported locks. Unlock is off by default; see Disable unlock.\n\n**First start downloads software.** The plugin builds a private Python environment in Homebridge storage and downloads hash-pinned packages (about 70 MB) from PyPI. It needs CPython 3.11 to 3.15. Windows and 32-bit ARM Linux are not supported.\n\nRunning this plugin as a **child bridge** is recommended.",
   "schema": {
     "type": "object",
     "properties": {
@@ -45,7 +45,8 @@
       "disableUnlock": {
         "title": "Disable unlock",
         "type": "boolean",
-        "description": "Refuse unlock requests from HomeKit. Unlock is not available in this version, so unlock requests are refused anyway; the setting takes effect once unlock is supported."
+        "default": true,
+        "description": "On by default: HomeKit unlock requests are refused and never sent. Turn this off only if anyone and anything that can control this lock in your Home (household members, shared users, Siri, scenes and automations) may unlock your door through the Schlage cloud. Restart the plugin's bridge after changing it."
       },
       "includeHomeKitModeLocks": {
         "title": "Include locks paired directly with HomeKit",
@@ -77,7 +78,12 @@
     {
       "type": "fieldset",
       "title": "Locks",
-      "items": ["disableUnlock", "includeHomeKitModeLocks"]
+      "items": ["includeHomeKitModeLocks"]
+    },
+    {
+      "type": "fieldset",
+      "title": "Unlock",
+      "items": ["disableUnlock"]
     },
     {
       "type": "fieldset",

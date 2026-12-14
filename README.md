@@ -1,6 +1,6 @@
 # homebridge-schlage-cloud
 
-> **Status: pre-alpha, lock only.** The plugin shows lock state and battery level, and can lock supported locks from HomeKit. Unlock requests are refused in this version. It is not published and is not ready for general use.
+> **Status: pre-alpha.** The plugin shows lock state and battery level, can lock supported locks from HomeKit, and can unlock them if you turn unlock on. **Unlock is off by default.** It is not published and is not ready for general use.
 
 An unofficial [Homebridge](https://homebridge.io) plugin that exposes Schlage Wi-Fi locks to Apple HomeKit through the Schlage cloud. It wraps the Python library [pyschlage](https://github.com/dknowles2/pyschlage) instead of reimplementing it.
 
@@ -12,7 +12,7 @@ This project is unofficial. It is not affiliated with, endorsed by, or supported
 
 - A Homebridge dynamic platform plugin written in TypeScript. Running it as a child bridge is recommended.
 - A single long-lived Python helper process that wraps pyschlage. The plugin and the helper exchange newline-delimited JSON over standard input and output.
-- Lock state and battery level are read from the cloud. A lock request is sent once and confirmed only by reading the lock's state back from the cloud. Unlock comes later.
+- Lock state and battery level are read from the cloud. A lock or unlock request is sent once and confirmed only by reading the lock's state back from the cloud. Unlock is off unless you turn it on.
 
 ## Configuration
 
@@ -31,7 +31,7 @@ Configure the plugin in the Homebridge UI. The password field is masked. A minim
 | --- | --- | --- |
 | `pollInterval` | 30 | Seconds between cloud reads, 30 to 120. |
 | `lowBatteryThreshold` | 20 | Percent. Used only when the lock does not report its own low-battery state. |
-| `disableUnlock` | false | Refuse unlock requests. Has no effect yet: unlock is not available in this version. |
+| `disableUnlock` | true | Refuse HomeKit unlock requests. Only an explicit `false` turns unlock on; anything else keeps it off. See [Unlock (off by default)](#unlock-off-by-default). |
 | `includeHomeKitModeLocks` | false | Show locks in native HomeKit mode, read-only. They are skipped by default. |
 | `debugLogging` | false | Print the plugin's debug messages in the normal log, marked `[debug]`. |
 | `pythonPath` | (search) | Absolute path to a CPython 3.11 to 3.15 interpreter. |
@@ -49,7 +49,23 @@ Lock requests from HomeKit:
 - The plugin checks the lock once more just before sending, sends the request once, and never retries it.
 - The Home app's target changes at once; the lock's state changes only when a later read from the cloud shows the lock locked and newly reported. If that does not happen within 30 seconds, the target goes back and the log says so. The lock may still lock later.
 - If the request may have reached the lock but the plugin cannot tell (a timeout, or the helper stopped), the lock shows **Unknown** until the next read.
-- **Unlock requests are refused** and never sent.
+
+## Unlock (off by default)
+
+Unlock from HomeKit is **off** unless you turn off **Disable unlock** in the plugin settings and restart the plugin's bridge. While it is off, every unlock request is refused and nothing is sent to the lock. The log says at every start whether unlock is on or off.
+
+Before you turn it on:
+
+- Anyone and anything that can control this lock in your Home can then unlock your door through the Schlage cloud. That includes household members, people you share your Home with, Siri, scenes and automations. Review them first.
+- This plugin uses an unofficial cloud API. It can fail or change without notice. Always keep a physical key or the keypad available.
+
+How unlock behaves:
+
+- Each unlock request is sent once and never retried. The plugin checks the lock once more just before sending.
+- The lock shows Unlocked only when a later read from the cloud shows it unlocked and newly in contact. If that does not happen within 30 seconds, the Home app goes back to the lock's last known state and the log says so. **The door may still unlock later.** If it does within 10 minutes, the log says the change may be that request arriving late.
+- An unlock request is never queued. If the plugin is busy with another request for that lock, the Home app shows the unlock as failed and nothing is sent; tap again when the lock is idle.
+- If you tap Lock while an unlock is in progress, the lock request waits until the unlock has finished and is then sent.
+- If the plugin cannot tell whether an unlock reached the lock (a timeout, or the helper stopped), the lock shows **Unknown** until the next read.
 
 ## Runtime download
 
@@ -77,13 +93,18 @@ On Python 3.15, the `frozenlist` dependency (1.8.0) publishes no compiled wheel,
 
 ## Supported locks
 
-_To be written._ No lock model is claimed as tested yet.
-
-Support will be listed in three separate tiers:
+Support is listed in three separate tiers:
 
 1. **Inherited:** supported by pyschlage and Home Assistant. Not verified by this project.
 2. **Capability-checked:** the plugin recognizes the model and enables features based on what the lock reports.
 3. **Personally tested:** a maintainer has tested it on real hardware.
+
+| Model (device type) | Read | Lock | Unlock | Basis |
+| --- | --- | --- | --- | --- |
+| Encode BE489WB (`be489wifi`) | personally tested | personally tested | not yet tested (at-door test pending) | a maintainer's own lock |
+| Other Encode, Encode Plus and Encode Lever Wi-Fi forms | inherited | not enabled | not enabled | pyschlage, Home Assistant |
+
+Commands are enabled only for the `be489wifi` device type. Other models are read-only until someone tests them on a real lock.
 
 ## Credits
 

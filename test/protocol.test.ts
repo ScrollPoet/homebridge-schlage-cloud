@@ -144,9 +144,16 @@ describe("validateSnapshot", () => {
 
 describe("validateResult", () => {
   it("validates hello", () => {
-    const hello = { protocol: 1, helperVersion: "0.0.0", python: "3.14.9", backend: "available", pyschlage: "2026.11.2", loginCount: 0 };
+    const hello = { protocol: 1, helperVersion: "0.0.0", python: "3.14.9", backend: "available", pyschlage: "2026.11.2", loginCount: 0, unlockEnabled: false };
     expect(validateResult("hello", hello)).toEqual(hello);
+    expect(validateResult("hello", { ...hello, unlockEnabled: true }).unlockEnabled).toBe(true);
     expect(() => validateResult("hello", { ...hello, backend: "maybe" })).toThrow(ResponseShapeError);
+    // F1: the helper's unlock setting must be a real boolean, and present.
+    for (const bad of ["true", 1, null]) {
+      expect(() => validateResult("hello", { ...hello, unlockEnabled: bad })).toThrow(ResponseShapeError);
+    }
+    const { unlockEnabled: _omit, ...missing } = hello;
+    expect(() => validateResult("hello", missing)).toThrow(ResponseShapeError);
   });
 
   it("validates list_locks and requires every snapshot to carry the read's fetchSeq", () => {

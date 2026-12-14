@@ -101,6 +101,8 @@ export interface HelloResult {
   backend: "available" | "unavailable";
   pyschlage: string | null;
   loginCount: number;
+  /** The helper was started with `--unlock-enabled` (M5b, F1). */
+  unlockEnabled: boolean;
 }
 
 export interface ListLocksResult {
@@ -345,7 +347,7 @@ export function validateSnapshot(value: unknown, path: string): LockSnapshot {
 }
 
 function validateHello(value: unknown): HelloResult {
-  const v = V.object(value, "result", ["protocol", "helperVersion", "python", "backend", "pyschlage", "loginCount"]);
+  const v = V.object(value, "result", ["protocol", "helperVersion", "python", "backend", "pyschlage", "loginCount", "unlockEnabled"]);
   return {
     protocol: v.int("protocol", 1, 1000),
     helperVersion: v.str("helperVersion", 64, { nonEmpty: true }),
@@ -353,6 +355,7 @@ function validateHello(value: unknown): HelloResult {
     backend: v.oneOf("backend", ["available", "unavailable"] as const),
     pyschlage: v.strOrNull("pyschlage", 64),
     loginCount: v.int("loginCount", 0, MAX_SEQ),
+    unlockEnabled: v.bool("unlockEnabled"),
   };
 }
 

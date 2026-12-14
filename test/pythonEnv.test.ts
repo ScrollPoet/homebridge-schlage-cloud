@@ -68,7 +68,7 @@ class FakeWorld {
       }
       const hello = {
         protocol: 1, helperVersion: "0.0.0", python: this.helloPython, backend: this.helloBackend,
-        pyschlage: this.helloPyschlage, loginCount: 0,
+        pyschlage: this.helloPyschlage, loginCount: 0, unlockEnabled: false,
       };
       return {
         ...this.ok(`{"id":1,"ok":true,"result":${JSON.stringify(hello)}}\n{"id":2,"ok":true,"result":{}}\n`),

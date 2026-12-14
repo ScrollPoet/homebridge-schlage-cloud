@@ -12,8 +12,8 @@ import type { RpcFailure, RpcMethod, RpcResult } from "../src/helper/helperClien
 import type { MethodMap } from "../src/helper/protocol.js";
 import { PythonEnvError, storagePaths, type EnsureOptions, type PythonEnvironment } from "../src/helper/pythonEnv.js";
 import { accessoryUuidSeed, logId, serialNumber } from "../src/ids.js";
-import { SchlagePlatform, type PlatformHelper } from "../src/platform.js";
-import { SYNTHETIC_DEVICE_ID } from "./support/fixtures.js";
+import { helperLaunchArgs, SchlagePlatform, UNLOCK_FLAG, type PlatformHelper } from "../src/platform.js";
+import { HELLO, SYNTHETIC_DEVICE_ID } from "./support/fixtures.js";
 import { asPlatformAccessory, FakeApi, FakePlatformAccessory, hap, NO_RESPONSE, read, write } from "./support/fakeHomebridge.js";
 import { RecordingLogger } from "./support/logger.js";
 import { makeScratchDir } from "./support/scratch.js";
@@ -39,6 +39,10 @@ class FakeHelper extends EventEmitter implements PlatformHelper {
   setLocked: () => Reply<"set_locked"> = () => ({ fail: { kind: "protocol", subkind: "unexpected" } });
   shutdowns = 0;
   fetchOrder: FetchOrder | null = null;
+  /** The launch args the platform built (F1: `--unlock-enabled` only when opted in). */
+  launchArgs: readonly string[] = [];
+  /** Override what `hello` reports as the helper's unlock setting (null: follow the launch args, like the real helper). */
+  helloUnlock: boolean | null = null;
   private seq = 0;
 
   start(): void {
@@ -46,7 +50,8 @@ class FakeHelper extends EventEmitter implements PlatformHelper {
     this.seq = 0;
     // As HelperClient.spawnChild does for every new process.
     this.fetchOrder?.reset(this.generation);
-    queueMicrotask(() => this.emit("ready", { generation: this.generation }));
+    const unlockEnabled = this.helloUnlock ?? this.launchArgs.includes(UNLOCK_FLAG);
+    queueMicrotask(() => this.emit("ready", { generation: this.generation, hello: { ...HELLO, unlockEnabled } }));
   }
   crash(): void {
     this.emit("exited", { generation: this.generation, willRestart: true });
@@ -87,6 +92,8 @@ let helpersCreated: number;
 let ensureCalls: EnsureOptions[];
 let ensureImpl: (o: EnsureOptions) => Promise<PythonEnvironment>;
 let platform: SchlagePlatform;
+/** Whether the current platform was configured with `disableUnlock: false`. */
+let unlockConfigured: boolean;
 let budget: { logins: number; tryAcquire: () => Promise<{ allowed: true; attemptsInWindow: number }> };
 
 const ENV = { launch: { command: "/nonexistent", args: [], cwd: "/nonexistent", env: {} } } as unknown as PythonEnvironment;
@@ -96,13 +103,14 @@ function hbLog(): Logging {
 }
 
 function makePlatform(config: Record<string, unknown> = { platform: "SchlageCloud", username: USER, password: PASS }): SchlagePlatform {
+  unlockConfigured = config.disableUnlock === false;
   platform = new SchlagePlatform(hbLog(), { platform: "SchlageCloud", ...config }, api.asApi(), {
     storagePath: scratch.path,
     ensureEnvironment: (o) => {
       ensureCalls.push(o);
       return ensureImpl(o);
     },
-    createHelper: (_launch, fetchOrder) => {
+    createHelper: (launch, fetchOrder) => {
       helpersCreated += 1;
       // A rebuild creates a new supervisor; carry the script over.
       if (helpersCreated > 1) {
@@ -111,6 +119,7 @@ function makePlatform(config: Record<string, unknown> = { platform: "SchlageClou
         helper = next;
       }
       helper.fetchOrder = fetchOrder;
+      helper.launchArgs = launch.args;
       return helper;
     },
     random: () => 0.5,
@@ -137,9 +146,9 @@ function lockService(a: FakePlatformAccessory) {
   return s;
 }
 
-async function startedWithOneLock(over: Parameters<typeof snap>[0] = {}): Promise<FakePlatformAccessory> {
+async function startedWithOneLock(over: Parameters<typeof snap>[0] = {}, config: Record<string, unknown> = {}): Promise<FakePlatformAccessory> {
   helper.list = lockList(over);
-  makePlatform();
+  makePlatform({ platform: "SchlageCloud", username: USER, password: PASS, ...config });
   api.launch();
   await settle();
   const acc = api.registered[0];
@@ -170,8 +179,14 @@ afterEach(async () => {
   const text = log.text();
   for (const secret of [USER, PASS, ID, ID2]) expect(text).not.toContain(secret);
   expect(api.unregistered).toEqual([]);
-  // M5a: a set_locked request only ever locks, and never allows unlock.
-  for (const p of helper.setLockedParams) expect(p).toEqual({ deviceId: expect.any(String), locked: true, allowUnlock: false });
+  // §8.6: a lock request never allows unlock; an unlock request is sent only when configured, and then allows it.
+  for (const p of helper.setLockedParams) {
+    if (p.locked) expect(p).toEqual({ deviceId: expect.any(String), locked: true, allowUnlock: false });
+    else {
+      expect(unlockConfigured).toBe(true);
+      expect(p).toEqual({ deviceId: expect.any(String), locked: false, allowUnlock: true });
+    }
+  }
 });
 
 describe("configuration", () => {
@@ -257,10 +272,13 @@ describe("start-up and the read path", () => {
   });
 });
 
-describe("HomeKit lock requests (M5a: lock only)", () => {
-  it("says at launch that unlock is refused", async () => {
+describe("HomeKit lock requests (unlock off by default)", () => {
+  it("says at launch that unlock is off, starts the helper without the flag, and the helper agrees", async () => {
     await startedWithOneLock();
-    expect(log.at("info")).toContain("Lock requests from HomeKit are sent for supported locks; unlock requests are refused in this version.");
+    expect(log.at("info")).toContain("Unlock from HomeKit is off (disableUnlock is on, the default). Lock requests are sent for supported locks.");
+    expect(log.at("info")).toContain("Helper unlock setting matches the plugin setting (off).");
+    expect(helper.launchArgs).not.toContain(UNLOCK_FLAG);
+    expect(log.at("error")).toEqual([]);
     expect(log.text()).not.toContain("Read-only version");
   });
 
@@ -271,7 +289,7 @@ describe("HomeKit lock requests (M5a: lock only)", () => {
     expect(await write(target, C.LockTargetState.UNSECURED)).toEqual({ status: hap.HAPStatus.NOT_ALLOWED_IN_CURRENT_STATE });
     await settle();
     expect(target.value).toBe(C.LockTargetState.SECURED);
-    const unlockLine = `${logId(ID)}: HomeKit asked to unlock. Unlock is not available in this version; nothing was sent.`;
+    const unlockLine = `${logId(ID)}: HomeKit asked to unlock. Unlock is off in the plugin settings (Disable unlock); nothing was sent.`;
     expect(log.at("info").filter((m) => m.includes("asked to unlock"))).toEqual([unlockLine]);
     await vi.advanceTimersByTimeAsync(10 * 60_000);
     await write(target, C.LockTargetState.UNSECURED);
@@ -425,6 +443,98 @@ describe("availability", () => {
     helper.list = () => ({ locks: [], skipped: 0, fetchSeq: helper.nextSeq() });
     await vi.advanceTimersByTimeAsync(121_000);
     expect(await read(lockService(acc).getCharacteristic(C.LockCurrentState))).toEqual(NO_RESPONSE);
+  });
+});
+
+describe("unlock opt-in (M5b, F1/F2)", () => {
+  /** A set_locked script: the helper's fresh pre-read from the current list, then accepted. */
+  function acceptFromList(): () => Reply<"set_locked"> {
+    return () => {
+      const r = helper.list() as MethodMap["list_locks"]["result"];
+      const pre = r.locks[0]!;
+      return { outcome: "accepted", preConnectivityUpdatedAt: pre.connectivityUpdatedAt!, preSnapshot: pre, fetchSeq: r.fetchSeq };
+    };
+  }
+
+  it.each([
+    ["missing", {}],
+    ["true", { disableUnlock: true }],
+    ['"false" (text)', { disableUnlock: "false" }],
+    ["0", { disableUnlock: 0 }],
+  ])("disableUnlock %s: no flag, unlock refused, nothing reaches the helper", async (_label, config) => {
+    const acc = await startedWithOneLock({ lockState: "locked" }, config);
+    expect(helper.launchArgs).not.toContain(UNLOCK_FLAG);
+    expect(log.at("info")).toContain("Unlock from HomeKit is off (disableUnlock is on, the default). Lock requests are sent for supported locks.");
+    const target = lockService(acc).getCharacteristic(C.LockTargetState);
+    expect(await write(target, C.LockTargetState.UNSECURED)).toEqual({ status: hap.HAPStatus.NOT_ALLOWED_IN_CURRENT_STATE });
+    expect(helper.calls).not.toContain("set_locked");
+  });
+
+  it("disableUnlock false: the ON line, the flag at spawn, a matching helper, and one unlock with allowUnlock true", async () => {
+    const acc = await startedWithOneLock({ lockState: "locked" }, { disableUnlock: false });
+    expect(log.at("info")).toContain("Unlock from HomeKit is ON for supported locks (disableUnlock is off). Lock and unlock requests are each sent once and never retried.");
+    expect(log.at("info")).toContain("Helper unlock setting matches the plugin setting (on).");
+    expect(helper.launchArgs.at(-1)).toBe(UNLOCK_FLAG);
+    const lock = lockService(acc);
+    const current = lock.getCharacteristic(C.LockCurrentState);
+    const target = lock.getCharacteristic(C.LockTargetState);
+    helper.setLocked = acceptFromList();
+    expect(await write(target, C.LockTargetState.UNSECURED)).toEqual({ ok: true });
+    await settle();
+    expect(helper.setLockedParams).toEqual([{ deviceId: ID, locked: false, allowUnlock: true }]);
+    expect(current.value).toBe(C.LockCurrentState.SECURED); // a request never sets current
+    helper.list = lockList({ lockState: "unlocked", lastActionKind: "remote" });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(current.value).toBe(C.LockCurrentState.UNSECURED);
+    expect(log.at("info")).toContain(`${logId(ID)} now UNLOCKED (reported after HomeKit unlock request; last action: remote; 3.0 s).`);
+    expect(log.at("info").filter((m) => m.includes("now UNSECURED"))).toEqual([]); // not logged twice
+  });
+
+  it("a helper that reports a different unlock setting: an error, and unlock refused until restart", async () => {
+    helper.helloUnlock = false; // the spawn flag did not arrive
+    const acc = await startedWithOneLock({ lockState: "locked" }, { disableUnlock: false });
+    expect(log.at("error")).toEqual(["Helper unlock setting does not match the plugin setting; unlock is refused until the plugin restarts."]);
+    const target = lockService(acc).getCharacteristic(C.LockTargetState);
+    expect(await write(target, C.LockTargetState.UNSECURED)).toEqual({ status: hap.HAPStatus.NOT_ALLOWED_IN_CURRENT_STATE });
+    expect(helper.calls).not.toContain("set_locked");
+    expect(log.at("info").some((m) => m.includes("did not match the plugin's; nothing was sent."))).toBe(true);
+    // A helper restart that agrees does not lift it: the mismatch is latched until the plugin restarts.
+    helper.helloUnlock = null;
+    helper.crash();
+    helper.start();
+    await settle();
+    expect(log.at("info")).toContain("Helper unlock setting matches the plugin setting (on).");
+    expect(await write(target, C.LockTargetState.UNSECURED)).toEqual({ status: hap.HAPStatus.NOT_ALLOWED_IN_CURRENT_STATE });
+    expect(helper.calls).not.toContain("set_locked");
+  });
+
+  it("a helper that claims unlock is on while the plugin is off: an error; unlock stays refused", async () => {
+    helper.helloUnlock = true;
+    const acc = await startedWithOneLock({ lockState: "locked" });
+    expect(log.at("error")).toEqual(["Helper unlock setting does not match the plugin setting; unlock is refused until the plugin restarts."]);
+    const target = lockService(acc).getCharacteristic(C.LockTargetState);
+    expect(await write(target, C.LockTargetState.UNSECURED)).toEqual({ status: hap.HAPStatus.NOT_ALLOWED_IN_CURRENT_STATE });
+    expect(helper.calls).not.toContain("set_locked");
+  });
+
+  it("RESOURCE_BUSY reaches HAP: an unlock while a lock is in progress, and the target is pushed back", async () => {
+    const acc = await startedWithOneLock({ lockState: "unlocked" }, { disableUnlock: false });
+    const target = lockService(acc).getCharacteristic(C.LockTargetState);
+    helper.setLocked = acceptFromList();
+    expect(await write(target, C.LockTargetState.SECURED)).toEqual({ ok: true });
+    await settle();
+    expect(await write(target, C.LockTargetState.UNSECURED)).toEqual({ status: hap.HAPStatus.RESOURCE_BUSY });
+    await settle();
+    expect(target.value).toBe(C.LockTargetState.SECURED); // pushed back to the lock request in progress
+    expect(helper.setLockedParams).toEqual([{ deviceId: ID, locked: true, allowUnlock: false }]);
+  });
+
+  it("helperLaunchArgs appends the flag only for the boolean true, and never mutates the spec", () => {
+    const spec = { command: "/py", args: ["-u", "-m", "schlage_helper"], cwd: "/x", env: {} };
+    expect(helperLaunchArgs(spec, false)).toBe(spec);
+    expect(helperLaunchArgs(spec, "true" as unknown as boolean)).toBe(spec);
+    expect(helperLaunchArgs(spec, true).args).toEqual(["-u", "-m", "schlage_helper", UNLOCK_FLAG]);
+    expect(spec.args).toEqual(["-u", "-m", "schlage_helper"]);
   });
 });
 

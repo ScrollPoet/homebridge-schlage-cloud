@@ -15,12 +15,15 @@
  * process applied. If there is none, the target is an error rather than an
  * invented value. Cached state from a previous run is never used.
  *
- * Command overlay (M5a, design §7). Row 1 still wins. Then:
+ * Command overlay (M5a design §7; M5b §8.3, decision F9a). Row 1 still wins. Then:
  *
- * | Command state                     | Current                | Target                       |
- * |-----------------------------------|------------------------|------------------------------|
- * | active (queued/writing/confirming) | from the table above   | the requested target         |
- * | unknown (error/timeout/exit)      | UNKNOWN                | pre-command target           |
+ * | Command state                                  | Current              | Target                                    |
+ * |------------------------------------------------|----------------------|-------------------------------------------|
+ * | unknown outcome not cleared, any command or none | UNKNOWN            | the newest request's target, else the pre-command target |
+ * | active or pending command, no unknown           | from the table above | the newest request's target (a pending lock's first) |
+ *
+ * The command controller builds the overlay; an unknown outcome is cleared
+ * only by a fresh read sent after it, never by a new command.
  *
  * `LockCurrentState` is never taken from a request: only a fresh snapshot
  * changes it.

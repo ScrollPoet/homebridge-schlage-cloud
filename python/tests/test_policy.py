@@ -165,8 +165,8 @@ def snap(**overrides):
     return base
 
 
-def refusal(s, locked=True, allow_unlock=True, now=NOW):
-    return command_refusal(s, locked=locked, allow_unlock=allow_unlock, now=now)
+def refusal(s, locked=True, allow_unlock=True, unlock_enabled=False, now=NOW):
+    return command_refusal(s, locked=locked, allow_unlock=allow_unlock, unlock_enabled=unlock_enabled, now=now)
 
 
 @pytest.mark.parametrize("device_type", sorted(EXPECTED))
@@ -184,10 +184,21 @@ def test_every_documented_type_maps_to_its_refusal(device_type):
 
 CASES = [
     (snap(), {}, None),
-    # M5a: unlock is refused whatever allowUnlock says (UNLOCK_ENABLED False).
+    # Row 5 (M5b): unlock passes only with the spawn flag AND the request bit.
     (snap(), {"locked": False, "allow_unlock": True}, RefusalReason.UNLOCK_NOT_ALLOWED),
     (snap(), {"locked": False, "allow_unlock": False}, RefusalReason.UNLOCK_NOT_ALLOWED),
+    (snap(), {"locked": False, "allow_unlock": False, "unlock_enabled": True}, RefusalReason.UNLOCK_NOT_ALLOWED),
+    (snap(), {"locked": False, "allow_unlock": True, "unlock_enabled": True}, None),
     (snap(), {"locked": True, "allow_unlock": False}, None),
+    (snap(), {"locked": True, "allow_unlock": False, "unlock_enabled": True}, None),
+    # An opted-in unlock still needs every other check.
+    (snap(connected=False), {"locked": False, "allow_unlock": True, "unlock_enabled": True}, RefusalReason.DISCONNECTED),
+    (snap(operatingMode="homekit"), {"locked": False, "allow_unlock": True, "unlock_enabled": True},
+     RefusalReason.OPERATING_MODE),
+    (snap(connectivityUpdatedAt="2026-12-12T10:00:00.000000Z"),
+     {"locked": False, "allow_unlock": True, "unlock_enabled": True}, RefusalReason.CONTACT_STALE),
+    (snap(commandPolicy="not_allowlisted"), {"locked": False, "allow_unlock": True, "unlock_enabled": True},
+     RefusalReason.NOT_ALLOWLISTED),
     (snap(connected=False), {}, RefusalReason.DISCONNECTED),
     (snap(connected=None), {}, RefusalReason.DISCONNECTED),
     (snap(operatingMode="homekit"), {}, RefusalReason.OPERATING_MODE),
@@ -225,12 +236,33 @@ def test_command_refusal_cases(s, kwargs, expected):
     assert refusal(s, **kwargs) == expected
 
 
-def test_unlock_is_disabled_in_m5a():
-    assert policy.UNLOCK_ENABLED is False
+def test_module_has_no_unlock_constant():
+    # M5b: the opt-in arrives as a parameter (the spawn flag); no module-level
+    # switch exists that a test or a patch could flip for every request.
+    assert not hasattr(policy, "UNLOCK_ENABLED")
+
+
+@pytest.mark.parametrize("unlock_enabled", [True, False, None, 1, "true"])
+@pytest.mark.parametrize("allow_unlock", [True, False, None, 1, "true"])
+def test_row_5_table(unlock_enabled, allow_unlock):
+    got = refusal(snap(), locked=False, allow_unlock=allow_unlock, unlock_enabled=unlock_enabled)
+    expected = None if (unlock_enabled is True and allow_unlock is True) else RefusalReason.UNLOCK_NOT_ALLOWED
+    assert got == expected
+
+
+@pytest.mark.parametrize("locked", [None, 0, "false"])
+def test_a_non_bool_locked_is_treated_as_an_unlock(locked):
+    assert refusal(snap(), locked=locked, allow_unlock=False) == RefusalReason.UNLOCK_NOT_ALLOWED
+
+
+def test_unlock_enabled_is_required():
+    with pytest.raises(TypeError):
+        command_refusal(snap(), locked=False, allow_unlock=True, now=NOW)  # type: ignore[call-arg]
 
 
 def test_refusal_order_puts_type_before_unlock():
     assert refusal(snap(commandPolicy="refused"), locked=False, allow_unlock=False) == RefusalReason.BLE_TRANSPORT
+    assert refusal(snap(connected=False), locked=False, allow_unlock=False) == RefusalReason.UNLOCK_NOT_ALLOWED
 
 
 def test_now_must_be_timezone_aware():
@@ -245,13 +277,14 @@ def test_non_utc_now_is_converted():
 
 def test_observed_lock_shape_is_eligible_for_lock_only():
     # The M2b owner read: allowlisted type, connected, no opMode, contact only
-    # from connectivityUpdated. M5a (O1, E1): lock is eligible, unlock is not.
+    # from connectivityUpdated. Lock is eligible; unlock only when opted in.
     s = snap(operatingMode="not_reported", contactSource="connectivityUpdated",
              lastContactAt="2026-12-12T19:59:50.000000Z",
              connectivityUpdatedAt="2026-12-12T19:59:50.000000Z", contactStaleAfterS=7320)
     assert classify_device_type("be489wifi").command_policy == CommandPolicy.ELIGIBLE
     assert refusal(s) is None
     assert refusal(s, locked=False, allow_unlock=True) == RefusalReason.UNLOCK_NOT_ALLOWED
+    assert refusal(s, locked=False, allow_unlock=True, unlock_enabled=True) is None
 
 
 # ---- contact_stale_after_s: per-lock threshold ----
