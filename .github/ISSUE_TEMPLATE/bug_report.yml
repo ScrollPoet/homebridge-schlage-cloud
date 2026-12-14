@@ -1,0 +1,87 @@
+name: Bug report
+description: Something does not work as the README describes.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Before you post anything:
+
+        - **Never paste your `config.json`, your Schlage password, or a log you have not read through.**
+        - Refer to locks by their `lock#` ids from the log, not by name.
+        - Security problems (for example an unlock while Disable unlock is on) go to a private report instead: see SECURITY.md.
+  - type: input
+    id: plugin-version
+    attributes:
+      label: Plugin version
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: homebridge-version
+    attributes:
+      label: Homebridge version
+      placeholder: "2.5.1"
+    validations:
+      required: true
+  - type: input
+    id: node-version
+    attributes:
+      label: Node.js version
+      description: "`node --version`"
+      placeholder: "v24.x.x"
+    validations:
+      required: true
+  - type: input
+    id: python-version
+    attributes:
+      label: Python version
+      description: "From the log line `Python environment ready: Python …`, if it appears."
+      placeholder: "3.14.x"
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - macOS, Apple silicon
+        - Linux x86_64
+        - Linux aarch64 (64-bit ARM)
+        - Docker
+        - Other (say below)
+    validations:
+      required: true
+  - type: dropdown
+    id: child-bridge
+    attributes:
+      label: Does the plugin run as a child bridge?
+      options:
+        - "Yes"
+        - "No"
+    validations:
+      required: true
+  - type: input
+    id: device-type
+    attributes:
+      label: Lock model and device type
+      description: The device type is in the log line `Found new lock lock#… (family, device type)`.
+      placeholder: "Encode BE489WB, be489wifi"
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead. Include times, so they can be matched to the log.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log excerpt
+      description: The plugin's lines around the problem. Remove anything you would not post publicly. If you used Debug logging, read every line first.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before posting
+      options:
+        - label: This report contains no password, token, access code or config.json, and I have read the log excerpt.
+          required: true

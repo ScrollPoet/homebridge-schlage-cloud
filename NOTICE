@@ -1,5 +1,5 @@
 homebridge-schlage-cloud
-Copyright 2026 The homebridge-schlage-cloud contributors
+Copyright 2026 Edward Lau and the homebridge-schlage-cloud contributors
 
 This product is licensed under the Apache License, Version 2.0. See LICENSE.
 
@@ -18,8 +18,8 @@ pyschlage
 
 Home Assistant Schlage integration
   https://github.com/home-assistant/core/tree/dev/homeassistant/components/schlage
-  Licensed under the Apache License, Version 2.0.
-  Used as a design reference only. No code from it is included.
+  Maintained by David Knowles (dknowles2). Licensed under the Apache License,
+  Version 2.0. Used as a design reference only. No code from it is included.
 
 Trademarks
 ----------

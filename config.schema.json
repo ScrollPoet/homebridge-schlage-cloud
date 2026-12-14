@@ -2,7 +2,7 @@
   "pluginAlias": "SchlageCloud",
   "pluginType": "platform",
   "singular": true,
-  "headerDisplay": "**Unofficial.** Not affiliated with or endorsed by Schlage, Allegion, Home Assistant or the pyschlage maintainer.\n\n**Lock and unlock.** The plugin shows lock state and battery level and can lock supported locks. Unlock is off by default; see Disable unlock.\n\n**First start downloads software.** The plugin builds a private Python environment in Homebridge storage and downloads hash-pinned packages (about 70 MB) from PyPI. It needs CPython 3.11 to 3.15. Windows and 32-bit ARM Linux are not supported.\n\nRunning this plugin as a **child bridge** is recommended.",
+  "headerDisplay": "**Unofficial.** Not affiliated with or endorsed by Schlage, Allegion, Home Assistant or the pyschlage maintainer.\n\n**Lock and unlock.** The plugin shows lock state and battery level and can lock supported locks. Unlock is off by default; see Disable unlock. Before turning unlock on, read [who can unlock your door](https://github.com/ScrollPoet/homebridge-schlage-cloud#who-can-unlock-your-door).\n\n**First start downloads software.** The plugin builds a private Python environment in Homebridge storage and downloads hash-pinned packages (about 70 MB) from PyPI. It needs CPython 3.11 to 3.15. Windows and 32-bit ARM Linux are not supported.\n\nRunning this plugin as a **child bridge** is recommended. Restart the plugin's bridge after changing any setting.",
   "schema": {
     "type": "object",
     "properties": {
@@ -24,7 +24,7 @@
         "type": "string",
         "widget": "password",
         "required": true,
-        "description": "Stored in Homebridge's config.json, like other plugin credentials. Never written to the plugin's logs."
+        "description": "Stored in plain text in Homebridge's config.json, like other plugin credentials, so anyone who can read Homebridge's storage or administer the Homebridge UI can read it. Never written to the plugin's logs."
       },
       "pollInterval": {
         "title": "Poll interval (seconds)",
@@ -62,7 +62,7 @@
         "title": "Python interpreter",
         "type": "string",
         "placeholder": "/opt/homebrew/bin/python3.14",
-        "description": "Absolute path to a CPython 3.11-3.15 interpreter. Leave empty to search automatically."
+        "description": "Absolute path to a CPython 3.11-3.15 interpreter, for example /opt/homebrew/bin/python3.14 or /usr/bin/python3. Leave empty to search automatically."
       }
     }
   },
