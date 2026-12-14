@@ -1,6 +1,6 @@
 # homebridge-schlage-cloud
 
-> **Status: early development (0.x), not yet published to npm.** The plugin shows lock state and battery level, can lock supported locks from HomeKit, and can unlock them if you turn unlock on. **Unlock is off by default.** It has been tested on one lock model.
+> **Status: early development (0.x).** The plugin shows lock state and battery level, can lock supported locks from HomeKit, and can unlock them if you turn unlock on. **Unlock is off by default.** It has been tested on one lock model.
 
 An unofficial [Homebridge](https://homebridge.io) plugin that exposes Schlage Wi-Fi locks to Apple HomeKit through the Schlage cloud. It wraps the Python library [pyschlage](https://github.com/dknowles2/pyschlage) instead of reimplementing it.
 
@@ -25,8 +25,6 @@ This project is unofficial. It is not affiliated with, endorsed by, or supported
 - Use the account that **owns** the lock. A shared (guest) account sees only the lock state, without battery or connection information, so the plugin would show the lock as No Response.
 
 ## Install
-
-The plugin is not yet published to npm. Once it is:
 
 1. Install a supported Python (see [Python](#python)).
 2. In the Homebridge UI, open **Plugins**, search for `homebridge-schlage-cloud` and install it.
@@ -152,7 +150,7 @@ Support is listed in three separate tiers:
 
 | Model (device type) | Read | Lock | Unlock | Basis |
 | --- | --- | --- | --- | --- |
-| Encode BE489WB Wi-Fi deadbolt (`be489wifi`) | personally tested | personally tested | personally tested | a maintainer's own lock, December 2026, before the first release |
+| Encode BE489WB Wi-Fi deadbolt (`be489wifi`) | personally tested | personally tested | personally tested | a maintainer's own lock, December 2026 |
 | Other Encode deadbolt Wi-Fi forms, Encode Plus BE499, Encode Lever FE789 | inherited | not enabled | not enabled | Home Assistant lists these models as known to work |
 | Arrive BE459, Sense Pro BE889, Selene | inherited, experimental | not enabled | not enabled | recognized by pyschlage; Home Assistant says other Wi-Fi locks may work |
 | Sense BE479 through the BR400 Wi-Fi adapter | inherited, read-only | not enabled | not enabled | recognized by pyschlage |

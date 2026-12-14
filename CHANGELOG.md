@@ -2,9 +2,9 @@
 
 All notable changes to this project are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While the version is 0.x, a minor version may contain breaking changes; they are listed under **Changed** with what you need to do.
 
-## [Unreleased]
+## [0.1.0] - 2026-12-14
 
-Planned as the first release, 0.1.0.
+First release.
 
 ### Added
 
@@ -15,6 +15,7 @@ Planned as the first release, 0.1.0.
 - Unlock from HomeKit for the same device type, **off by default**. Only `disableUnlock: false` turns it on.
 - Sign-in protection: a rejected password stops sign-in until restart, and at most 3 password sign-ins per hour, counted across restarts.
 - Redacted logging: locks appear as `lock#<id>`; credentials, tokens, device ids and raw cloud responses are never logged.
+- Unexpected internal errors in sign-in, polling and helper start-up are logged and recovered from instead of stopping the Homebridge bridge.
 
 ### Tested
 

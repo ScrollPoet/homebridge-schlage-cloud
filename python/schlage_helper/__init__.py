@@ -10,6 +10,6 @@ pycognito at module level. The backend that does import them is loaded
 separately, so the pure-logic modules stay testable without them.
 """
 
-__version__ = "0.0.0"
+__version__ = "0.1.0"
 
 PROTOCOL_VERSION = 1
