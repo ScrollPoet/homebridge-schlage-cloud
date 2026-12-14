@@ -2,6 +2,12 @@
 
 All notable changes to this project are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While the version is 0.x, a minor version may contain breaking changes; they are listed under **Changed** with what you need to do.
 
+## [Unreleased]
+
+### Fixed
+
+- Package metadata: the author now includes a URL, so the Homebridge UI shows the author line instead of a blank "@".
+
 ## [0.1.0] - 2026-12-14
 
 First release.

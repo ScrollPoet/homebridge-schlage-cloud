@@ -3,7 +3,10 @@
   "displayName": "Schlage Cloud (unofficial)",
   "version": "0.1.0",
   "description": "Unofficial Homebridge plugin for Schlage Wi-Fi locks, through the Schlage cloud (wraps pyschlage).",
-  "author": "Edward Lau",
+  "author": {
+    "name": "Edward Lau",
+    "url": "https://github.com/ScrollPoet"
+  },
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
