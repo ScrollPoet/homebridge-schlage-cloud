@@ -247,3 +247,25 @@ describe("budget and worker gating", () => {
     expect(helper.logins).toHaveLength(1);
   });
 });
+
+describe("H1: unexpected errors", () => {
+  it("a throw inside a sign-in attempt is logged by class name and retried with backoff, never unhandled", async () => {
+    let throws = 1;
+    const original = helper.request.bind(helper);
+    helper.request = (m, p) => {
+      if (throws-- > 0) throw new TypeError("synthetic detail that must not be logged");
+      return original(m, p);
+    };
+    auth.helperReady(helper);
+    await settle();
+    expect(auth.state).toBe("backoff");
+    expect(log.at("error")).toEqual(["Signing in stopped on an unexpected error (TypeError); next attempt in 30 s."]);
+    await vi.advanceTimersByTimeAsync(POLL_MS - 1);
+    expect(helper.logins).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(auth.state).toBe("session_ok");
+    expect(helper.logins).toEqual([CREDS]);
+    expect(budget.calls).toBe(2);
+    expect(log.text()).not.toContain("synthetic detail");
+  });
+});

@@ -429,3 +429,17 @@ describe("shutdown", () => {
     expect(client.state).toBe("stopped");
   });
 });
+
+describe("H1: unexpected errors", () => {
+  it("a ready listener that throws is logged by class name, never an unhandled rejection", async () => {
+    client.on("ready", () => {
+      throw new TypeError("synthetic detail that must not be logged");
+    });
+    await started();
+    expect(events.ready).toEqual([1]);
+    expect(log.at("error")).toEqual([
+      "Unexpected error while starting the Schlage helper (TypeError); the locks may show No Response until Homebridge restarts.",
+    ]);
+    expect(log.text()).not.toContain("synthetic detail");
+  });
+});

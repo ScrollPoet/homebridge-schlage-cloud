@@ -28,7 +28,7 @@ import type { RpcFailure, RpcResult } from "./helper/helperClient.js";
 import type { MethodMap } from "./helper/protocol.js";
 import type { BudgetDecision } from "./helper/loginBudget.js";
 import { Backoff, minutes } from "./backoff.js";
-import type { Logger } from "./logger.js";
+import { errorName, type Logger } from "./logger.js";
 
 export type AuthState = "idle" | "logging_in" | "session_ok" | "waiting_budget" | "backoff" | "halted" | "stopped";
 
@@ -105,7 +105,7 @@ export class AuthController {
     this.helper = helper;
     if (this.everSucceeded) this.reloginOwed = true;
     this.setState("idle");
-    void this.attempt(this.epoch);
+    this.run(this.epoch);
   }
 
   /** The helper exited or stopped. Its session is gone with it. */
@@ -130,7 +130,7 @@ export class AuthController {
     this.reloginOwed = true;
     this.epoch += 1;
     this.setState("idle");
-    void this.attempt(this.epoch);
+    this.run(this.epoch);
     return true;
   }
 
@@ -141,6 +141,30 @@ export class AuthController {
   }
 
   // ---------------------------------------------------------------- internals
+
+  /**
+   * H1 backstop. Every sign-in attempt starts here. `attempt` is not expected
+   * to throw (the worker-busy check and the `signedIn` gating keep the read
+   * worker free), but if it ever does, the error is logged and the attempt is
+   * retried with backoff instead of becoming an unhandled rejection, which
+   * would stop the whole bridge. The log names the error class only.
+   */
+  private run(epoch: number): void {
+    this.attempt(epoch).catch((err: unknown) => this.unexpected(err, epoch));
+  }
+
+  private unexpected(err: unknown, epoch: number): void {
+    if (this.stateValue === "stopped") return;
+    if (epoch !== this.epoch || this.stateValue === "halted") {
+      // A newer helper or the latch already decides what happens next.
+      this.opts.log.error(`Signing in stopped on an unexpected error (${errorName(err)}).`);
+      return;
+    }
+    const delay = this.backoff.next({ kind: "internal", subkind: "unexpected" });
+    this.opts.log.error(`Signing in stopped on an unexpected error (${errorName(err)}); next attempt in ${minutes(delay)}.`);
+    this.setState("backoff");
+    this.schedule(delay, epoch);
+  }
 
   private async attempt(epoch: number): Promise<void> {
     if (epoch !== this.epoch || this.helper === null) return;
@@ -218,7 +242,7 @@ export class AuthController {
     this.clearTimer();
     this.timer = setTimeout(() => {
       this.timer = null;
-      void this.attempt(epoch);
+      this.run(epoch);
     }, ms);
   }
 

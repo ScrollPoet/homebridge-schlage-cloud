@@ -29,7 +29,7 @@ import { spawn as nodeSpawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { StringDecoder } from "node:string_decoder";
 import type { Readable, Writable } from "node:stream";
-import type { Logger } from "../logger.js";
+import { errorName, type Logger } from "../logger.js";
 import { Redactor } from "../redact.js";
 import type { FetchOrder } from "./fetchOrder.js";
 import {
@@ -382,22 +382,37 @@ export class HelperClient extends EventEmitter {
       this.onClose(generation, code, signal, this.exitReason ?? "crashed");
     });
 
+    // H1 backstop: the "ready" and "unhealthy" listeners run inside this
+    // promise callback. If one ever throws, log it instead of letting it
+    // become an unhandled rejection, which would stop the whole bridge.
     void this.request("hello", {}).then((r) => {
-      // Exit, shutdown or a newer process already decided what happens next.
-      if (generation !== this.gen || this.stateValue !== "starting") return;
-      if (r.ok && r.result.protocol === PROTOCOL_VERSION && r.result.backend === "available") {
-        this.lastHello = r.result;
-        this.stateValue = "ready";
-        this.readyAt = this.now();
-        this.emit("ready", { generation, hello: r.result });
-        return;
+      try {
+        this.onHello(generation, r);
+      } catch (err) {
+        this.log.error(`Unexpected error while starting the Schlage helper (${errorName(err)}); the locks may show No Response until Homebridge restarts.`);
       }
-      const why = r.ok ? (r.result.protocol !== PROTOCOL_VERSION ? "protocol_mismatch" : "backend_unavailable") : `hello_${r.error.subkind ?? r.error.kind}`;
-      this.log.error("The Schlage helper failed its start-up check; it will not be restarted automatically.");
-      this.stopAfterExit = true;
-      this.emit("unhealthy", { generation, reason: why });
-      this.terminate(why);
     });
+  }
+
+  private onHello(generation: number, r: RpcResult<"hello">): void {
+    // Exit, shutdown or a newer process already decided what happens next.
+    if (generation !== this.gen || this.stateValue !== "starting") return;
+    if (r.ok && r.result.protocol === PROTOCOL_VERSION && r.result.backend === "available") {
+      this.lastHello = r.result;
+      this.stateValue = "ready";
+      this.readyAt = this.now();
+      this.emit("ready", { generation, hello: r.result });
+      return;
+    }
+    const why = r.ok ? (r.result.protocol !== PROTOCOL_VERSION ? "protocol_mismatch" : "backend_unavailable") : `hello_${r.error.subkind ?? r.error.kind}`;
+    this.log.error("The Schlage helper failed its start-up check; it will not be restarted automatically.");
+    this.stopAfterExit = true;
+    try {
+      this.emit("unhealthy", { generation, reason: why });
+    } finally {
+      // The failed helper is stopped even if a listener threw.
+      this.terminate(why);
+    }
   }
 
   private terminate(reason: string): void {

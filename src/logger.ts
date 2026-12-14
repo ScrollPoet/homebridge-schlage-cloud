@@ -20,6 +20,16 @@ export const silentLogger: Logger = {
 };
 
 /**
+ * A loggable name for something that was thrown: an Error's class name
+ * (`TypeError`, `WorkerBusyError`), never its message, which could carry
+ * anything. Used only by the H1 backstops for unexpected errors.
+ */
+export function errorName(err: unknown): string {
+  if (err instanceof Error && /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(err.name)) return err.name;
+  return "unknown";
+}
+
+/**
  * The logger the platform hands to every module.
  *
  * - Every message passes through the `Redactor` once more, as a last layer:

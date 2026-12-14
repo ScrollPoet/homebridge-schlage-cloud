@@ -242,3 +242,24 @@ describe("poller", () => {
     expect(reader.calls).toBe(1);
   });
 });
+
+describe("H1: unexpected errors", () => {
+  it("a throw while reading is logged by class name and reading continues at the interval, never unhandled", async () => {
+    let throws = 1;
+    const original = reader.request.bind(reader);
+    reader.request = () => {
+      if (throws-- > 0) throw new RangeError("synthetic detail that must not be logged");
+      return original();
+    };
+    poller.kick();
+    await settle();
+    expect(log.at("error")).toEqual(["Schlage cloud read stopped on an unexpected error (RangeError); next try in 30 s."]);
+    expect(results).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(reader.calls).toBe(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(reader.calls).toBe(1);
+    expect(results).toHaveLength(1);
+    expect(log.text()).not.toContain("synthetic detail");
+  });
+});

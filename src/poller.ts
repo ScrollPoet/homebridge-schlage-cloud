@@ -24,7 +24,7 @@ import type { RpcFailure, RpcResult } from "./helper/helperClient.js";
 import type { ListLocksResult } from "./helper/protocol.js";
 import { Backoff, minutes } from "./backoff.js";
 import { describe } from "./auth.js";
-import type { Logger } from "./logger.js";
+import { errorName, type Logger } from "./logger.js";
 
 export const REMINDER_MS = 30 * 60_000;
 
@@ -78,7 +78,7 @@ export class Poller {
   kick(): void {
     this.stopped = false;
     this.clearTimer();
-    void this.tick();
+    this.run();
   }
 
   /**
@@ -167,8 +167,23 @@ export class Poller {
     if (this.stopped) return;
     this.timer = setTimeout(() => {
       this.timer = null;
-      void this.tick();
+      this.run();
     }, ms);
+  }
+
+  /**
+   * H1 backstop. Every read starts here. `tick` is not expected to throw (it
+   * checks the read worker right before the request), but if it or a result
+   * handler ever does, the error is logged and reading continues at the
+   * normal interval instead of becoming an unhandled rejection, which would
+   * stop the whole bridge. The log names the error class only.
+   */
+  private run(): void {
+    this.tick().catch((err: unknown) => {
+      if (this.stopped) return;
+      this.opts.log.error(`Schlage cloud read stopped on an unexpected error (${errorName(err)}); next try in ${minutes(this.intervalMs)}.`);
+      this.schedule(this.intervalMs);
+    });
   }
 
   private clearTimer(): void {
