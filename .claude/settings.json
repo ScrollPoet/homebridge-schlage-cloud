@@ -1,0 +1,1 @@
+{"permissions": {"deny": ["Read(**/.env)", "Read(**/.env.*)", "Read(**/config.json)", "Read(**/*token*.json)", "Read(**/*.pem)", "Read(**/*.key)", "Bash(git push --force*)", "Bash(git push -f*)", "Bash(git reset --hard*)", "Bash(git clean*)", "Bash(npm publish*)", "Bash(gh pr merge*)", "Bash(gh release create*)"]}}
