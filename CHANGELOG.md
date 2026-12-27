@@ -18,7 +18,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 - On a Mac, a Python built for Intel is now skipped, so an Apple silicon Python found later is used. If there is no other, the plugin says so at once instead of failing during the download: a required package no longer supports Intel Macs.
 - When no supported Python is found, the log says where the plugin looked. When `pythonPath` cannot be used, it says why.
 - If Homebridge is killed while it builds the Python environment, for example with its container, the next start recovers in about 2 minutes instead of up to 30.
-- One lock with incomplete data in the Schlage cloud no longer hides all the others. It is skipped with a warning, gets no lock or unlock requests, and is not reported as missing.
+- One lock with incomplete data in the Schlage cloud no longer hides all the others. It is skipped with a warning, and regular polling and discovery do not report it as missing. A HomeKit request to it sends nothing to the lock, but does log it as missing and show No Response.
 
 ## [0.1.2] - 2026-12-27
 

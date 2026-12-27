@@ -13,14 +13,14 @@ This project is unofficial. It is not affiliated with, endorsed by, or supported
 - A Homebridge dynamic platform plugin written in TypeScript. Running it as a child bridge is recommended.
 - A single long-lived Python helper process that wraps pyschlage. The plugin and the helper exchange newline-delimited JSON over standard input and output.
 - Lock state and battery level are read from the Schlage cloud. A lock or unlock request is sent once and confirmed only by reading the lock's state back from the cloud. Unlock is off unless you turn it on.
-- The plugin talks to two places on the internet: the Schlage cloud, and the Python Package Index (PyPI) when it builds its Python environment. It contains no analytics or tracking.
+- The plugin contacts only these services on the internet: the Schlage cloud; Amazon Cognito (`cognito-idp.us-west-2.amazonaws.com`), which handles the Schlage sign-in; and, when it builds its Python environment, the Python Package Index, PyPI (`pypi.org` and its file host, `files.pythonhosted.org`). It contains no analytics or tracking.
 
 ## Requirements
 
 - Homebridge 2.x, on Node.js 22.12 or later, 24 or 26.
 - macOS on Apple silicon, or 64-bit Linux (x86_64 or aarch64). macOS on Intel, Windows and 32-bit ARM Linux (for example, 32-bit Raspberry Pi OS) are not supported.
 - **CPython 3.11, 3.12, 3.13, 3.14 or 3.15**, including its `venv` module. See [Python](#python).
-- Internet access to the Schlage cloud, and to `pypi.org` on first start and after some updates. See [What the plugin downloads](#what-the-plugin-downloads).
+- Internet access to the Schlage cloud and Amazon Cognito (`cognito-idp.us-west-2.amazonaws.com`, which handles the Schlage sign-in and is needed on every start), and to PyPI (`pypi.org` and its file host, `files.pythonhosted.org`) on first start and after some updates. See [What the plugin downloads](#what-the-plugin-downloads).
 - A Schlage Home account that signs in with an email address and password. Accounts that need multi-factor authentication are not supported.
 - Use the account that **owns** the lock. A shared (guest) account sees only the lock state, without battery or connection information, so the plugin would show the lock as No Response.
 
