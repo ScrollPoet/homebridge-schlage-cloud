@@ -174,11 +174,18 @@ def outcome(service, out, params, request_id="x"):
     return out.by_id(request_id)
 
 
-def test_refused_when_type_not_allowlisted():
-    # be489wb is documented but not in the frozen D14 allowlist.
-    service, out, _ = make_service(FakeBackend([{"raw_lock_state": 0, "device_type": "be489wb"}]))
+@pytest.mark.parametrize("device_type", ["be489wb", "be489wb2", "be489wifi3"])
+def test_refused_when_type_not_allowlisted(device_type):
+    # Documented, but not in the D14 allowlist.
+    service, out, _ = make_service(FakeBackend([{"raw_lock_state": 0, "device_type": device_type}]))
     r = outcome(service, out, SET_LOCK)["result"]
     assert (r["outcome"], r["reason"]) == ("refused", "not_allowlisted")
+
+
+def test_be489wifi2_lock_is_accepted_with_the_real_allowlist():
+    # Issue #2. No "eligible" fixture: this uses the shipped D14 allowlist.
+    service, out, _ = make_service(FakeBackend([{"raw_lock_state": 0, "device_type": "be489wifi2"}]))
+    assert outcome(service, out, SET_LOCK)["result"]["outcome"] == "accepted"
 
 
 def later(seconds):

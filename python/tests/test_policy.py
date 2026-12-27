@@ -29,7 +29,7 @@ EXPECTED: dict[str, tuple[str, str, str, str]] = {
     "be489wb2":   ("encode", "standard", "generation_form", "not_allowlisted"),
     "be489wb3":   ("encode", "standard", "generation_form", "not_allowlisted"),
     "be489wifi":  ("encode", "standard", "wifi", "eligible"),
-    "be489wifi2": ("encode", "standard", "wifi", "not_allowlisted"),
+    "be489wifi2": ("encode", "standard", "wifi", "eligible"),
     "be489wifi3": ("encode", "standard", "wifi", "not_allowlisted"),
     # Encode Plus (BE499): two generations
     "be499":      ("encode_plus", "standard", "family_form", "not_allowlisted"),
@@ -116,21 +116,26 @@ def test_case_and_whitespace_are_normalized_for_matching():
     assert (c.family, c.transport, c.command_policy, c.documented) == ("encode", "wifi", "eligible", True)
 
 
-def test_allowlist_is_frozen_to_the_observed_type():
-    # D14, frozen at M2b: only the devicetypeId seen on a real lock.
-    assert COMMAND_ALLOWLIST == frozenset({"be489wifi"})
+def test_allowlist_is_frozen_to_the_evidenced_types():
+    # D14: be489wifi (M2b, a maintainer's lock) and be489wifi2 (issue #2).
+    assert COMMAND_ALLOWLIST == frozenset({"be489wifi", "be489wifi2"})
     eligible = {t for t in documented_device_types()
                 if classify_device_type(t).command_policy == CommandPolicy.ELIGIBLE}
-    assert eligible == {"be489wifi"}
+    assert eligible == {"be489wifi", "be489wifi2"}
 
 
 @pytest.mark.parametrize("device_type", [
-    "be489wifi2", "be489wifi3", "be489wb", "be489wb2", "be489wb3", "be489",
+    "be489wifi3", "be489wb", "be489wb2", "be489wb3", "be489",
     "be499wifi", "be499wb", "be499", "fe789wifi", "fe789wb", "fe789",
     "be459wifi", "be889wifi", "gselentwifi", "sselsecwifi",
 ])
 def test_other_wifi_wb_bare_and_experimental_forms_stay_unallowlisted(device_type):
     assert classify_device_type(device_type).command_policy == CommandPolicy.NOT_ALLOWLISTED
+
+
+@pytest.mark.parametrize("device_type", ["be489ble", "be489ble2", "be489ble3"])
+def test_encode_bluetooth_forms_stay_refused(device_type):
+    assert classify_device_type(device_type).command_policy == CommandPolicy.REFUSED
 
 
 def test_every_allowlisted_type_is_documented_and_not_bluetooth():
@@ -285,6 +290,23 @@ def test_observed_lock_shape_is_eligible_for_lock_only():
     assert refusal(s) is None
     assert refusal(s, locked=False, allow_unlock=True) == RefusalReason.UNLOCK_NOT_ALLOWED
     assert refusal(s, locked=False, allow_unlock=True, unlock_enabled=True) is None
+
+
+@pytest.mark.parametrize(("overrides", "kwargs", "expected"), [
+    ({}, {}, None),
+    ({}, {"locked": False, "unlock_enabled": True}, None),
+    ({}, {"locked": False}, RefusalReason.UNLOCK_NOT_ALLOWED),
+    ({}, {"locked": False, "allow_unlock": False, "unlock_enabled": True}, RefusalReason.UNLOCK_NOT_ALLOWED),
+    ({"connected": False}, {}, RefusalReason.DISCONNECTED),
+    ({"operatingMode": "homekit"}, {}, RefusalReason.OPERATING_MODE),
+    ({"connectivityUpdatedAt": None}, {}, RefusalReason.NO_CONTACT_TIME),
+    ({"contactStaleAfterS": None}, {}, RefusalReason.CONTACT_THRESHOLD_UNCALIBRATED),
+    ({"connectivityUpdatedAt": "2026-12-12T10:00:00.000000Z"}, {}, RefusalReason.CONTACT_STALE),
+])
+def test_be489wifi2_passes_the_type_gate_and_keeps_every_other_check(overrides, kwargs, expected):
+    # Issue #2: the type no longer refuses; the per-request checks still do.
+    command_policy = classify_device_type("be489wifi2").command_policy.value
+    assert refusal(snap(commandPolicy=command_policy, **overrides), **kwargs) == expected
 
 
 # ---- contact_stale_after_s: per-lock threshold ----

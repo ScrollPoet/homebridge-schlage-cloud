@@ -178,7 +178,7 @@ def test_a_non_bool_locked_raises_before_anything(locked):
     assert lock.calls == []
 
 
-@pytest.mark.parametrize("device_type", ["be489wb", "be499wifi", "be489ble2", "be489", "", None])
+@pytest.mark.parametrize("device_type", ["be489wb", "be489wb2", "be489wifi3", "be499wifi", "be489ble2", "be489", "", None])
 @pytest.mark.parametrize("locked", [True, False])
 def test_non_allowlisted_type_is_refused_and_never_touched(device_type, locked):
     lock = TouchLock(device_type)
@@ -192,6 +192,13 @@ def test_lock_calls_lock_exactly_once(unlock_enabled):
     lock = TouchLock(" BE489WIFI ")  # matching ignores case and surrounding space, like the policy
     PyschlageBackend("x", unlock_enabled=unlock_enabled).write_locked(lock, True, allow_unlock=False)
     assert lock.calls == ["lock"]
+
+
+@pytest.mark.parametrize(("locked", "call"), [(True, "lock"), (False, "unlock")])
+def test_be489wifi2_is_writable(locked, call):
+    lock = TouchLock("be489wifi2")  # issue #2
+    PyschlageBackend("x", unlock_enabled=True).write_locked(lock, locked, allow_unlock=True)
+    assert lock.calls == [call]
 
 
 @pytest.mark.parametrize(("flag", "expected"), [(False, False), (True, True)])
@@ -390,7 +397,7 @@ class Capture(io.TextIOBase):
 def test_service_with_real_backend_locks_and_refuses_unlock(recorder, monkeypatch):
     # The M2b owner read, synthetically: allowlisted be489wifi, connected, no
     # opMode, contact only from connectivityUpdated (no lastTalkedTime).
-    assert policy.COMMAND_ALLOWLIST == frozenset({"be489wifi"})
+    assert policy.COMMAND_ALLOWLIST == frozenset({"be489wifi", "be489wifi2"})
     fresh = (datetime.now(timezone.utc) - timedelta(seconds=30)).isoformat()
     recorder.locks = [make_lock(0, device_type="be489wifi", operating_mode=None,
                                 diagnostics=diagnostics(None, fresh, deep_query_minutes=60))]

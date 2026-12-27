@@ -142,15 +142,17 @@ This plugin uses an unofficial cloud API. It can fail or change without notice. 
 
 ## Supported locks
 
-Support is listed in three separate tiers:
+Support is listed in four separate tiers:
 
 1. **Inherited:** supported by pyschlage and Home Assistant. Not verified by this project.
 2. **Capability-checked:** the plugin recognizes the device type and enables or refuses features based on what the lock reports.
 3. **Personally tested:** a maintainer has tested it on real hardware.
+4. **User-reported:** a user has tested it on real hardware and reported the evidence; the maintainers have not tested it themselves.
 
 | Model (device type) | Read | Lock | Unlock | Basis |
 | --- | --- | --- | --- | --- |
 | Encode BE489WB Wi-Fi deadbolt (`be489wifi`) | personally tested | personally tested | personally tested | a maintainer's own lock, December 2026 |
+| Encode BE489WB Wi-Fi deadbolt (`be489wifi2`) | user-reported | user-reported | user-reported | one user's lock, [issue #2](https://github.com/ScrollPoet/homebridge-schlage-cloud/issues/2), December 2026; not personally tested |
 | Other Encode deadbolt Wi-Fi forms, Encode Plus BE499, Encode Lever FE789 | inherited | not enabled | not enabled | Home Assistant lists these models as known to work |
 | Arrive BE459, Sense Pro BE889, Selene | inherited, experimental | not enabled | not enabled | recognized by pyschlage; Home Assistant says other Wi-Fi locks may work |
 | Sense BE479 through the BR400 Wi-Fi adapter | inherited, read-only | not enabled | not enabled | recognized by pyschlage |
@@ -158,7 +160,7 @@ Support is listed in three separate tiers:
 | Locks in native HomeKit mode (for example Encode Plus) | skipped by default; read-only if included | refused | refused | capability-checked by operating mode |
 | Connect (Z-Wave) and Schlage Breeze locks | not shown | not shown | not shown | not part of the Schlage Home cloud |
 
-Commands are enabled only for the `be489wifi` device type. Other models are read-only until someone tests them on a real lock. If you own another model and want to help, open an issue with the information the bug report form asks for.
+Commands are enabled only for the `be489wifi` and `be489wifi2` device types. Other types are read-only until someone tests them on a real lock. If you own another model and want to help, open an issue with the information the bug report form asks for.
 
 ## Troubleshooting
 
@@ -194,7 +196,7 @@ Start with the Homebridge log. Lines from this plugin refer to each lock as `loc
 | --- | --- |
 | No Response | See [What HomeKit shows](#what-homekit-shows). The log line `No Response (…)` gives the reason. |
 | Unknown | The lock has not checked in with the cloud recently, or a request's outcome is not yet known. It clears on the next good read. |
-| `HomeKit lock request refused: this lock type is not enabled for commands.` | Only `be489wifi` locks accept commands. Reads still work. |
+| `HomeKit lock request refused: this lock type is not enabled for commands.` | Only `be489wifi` and `be489wifi2` locks accept commands. Reads still work. |
 | `…refused: the lock has not been in contact with the Schlage cloud recently.` | Wait for the lock's next check-in, or use the Schlage Home app. |
 | `HomeKit asked to unlock. Unlock is off in the plugin settings (Disable unlock); nothing was sent.` | That is the default. See [Unlock (off by default)](#unlock-off-by-default). |
 | `Helper unlock setting does not match the plugin setting; unlock is refused until the plugin restarts.` | Restart the plugin's bridge. If it happens again, it is a bug: please open an issue. |

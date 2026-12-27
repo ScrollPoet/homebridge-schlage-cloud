@@ -1,11 +1,13 @@
 """Device-type classification and the pre-write command check.
 
 Every devicetypeId form documented by pyschlage 2026.11.2 (PROTOCOL.md,
-"Device type IDs") is classified explicitly. Decision D14 (frozen at M2b):
-``COMMAND_ALLOWLIST`` holds only ``be489wifi``, the one form observed on a
-real lock and personally tested. Bluetooth forms are always refused, whatever
-the allowlist says. An allowlisted type is still not commandable on its own:
-the pre-write check below runs on a fresh read before every write.
+"Device type IDs") is classified explicitly. Decision D14: a type enters
+``COMMAND_ALLOWLIST`` only with evidence from a real lock. It holds
+``be489wifi`` (frozen at M2b, personally tested by a maintainer) and
+``be489wifi2`` (added 2026-12-27 from a user's report, issue #2; not
+personally tested). Bluetooth forms are always refused, whatever the allowlist
+says. An allowlisted type is still not commandable on its own: the pre-write
+check below runs on a fresh read before every write.
 
 The command clock is ``connectivityUpdatedAt`` (decision E1). Unlock (M5b) is
 refused here unless the helper process was started with ``--unlock-enabled``
@@ -97,11 +99,14 @@ _SUFFIX_TRANSPORT: dict[str, Transport] = {
     "": Transport.FAMILY_FORM,
 }
 
-# D14, frozen at M2b (2026-12-13): only the devicetypeId observed on a real
-# lock. Other wifi forms, the wb<n> and bare-prefix forms and the
-# experimental families stay out until someone supplies evidence from a real
-# lock; they classify as "not_allowlisted".
-COMMAND_ALLOWLIST: frozenset[str] = frozenset({"be489wifi"})
+# D14: only devicetypeIds with evidence from a real lock.
+# - be489wifi: frozen at M2b (2026-12-13), a maintainer's own lock.
+# - be489wifi2: added 2026-12-27 from issue #2, a user's BE489WB on plugin
+#   0.1.0 and pyschlage 2026.11.2; lock and unlock both cloud-confirmed.
+# Other wifi forms, the wb<n> and bare-prefix forms and the experimental
+# families stay out until someone supplies the same evidence for them; they
+# classify as "not_allowlisted".
+COMMAND_ALLOWLIST: frozenset[str] = frozenset({"be489wifi", "be489wifi2"})
 
 
 @dataclass(frozen=True)

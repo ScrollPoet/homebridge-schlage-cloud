@@ -16,7 +16,7 @@ The Node plugin and the Python helper talk over the helper's standard streams.
 
 Otherwise `hello` reports `"unavailable"` and every cloud method answers `backend_unavailable`.
 
-**Lock, and unlock behind an opt-in (milestones M5a and M5b).** The device-type allowlist was frozen at M2b to `be489wifi` only. A lock of that type can be locked through `set_locked`. **Unlock is refused unless the helper was started with `--unlock-enabled`** (see Launch command) **and** the request carries `allowUnlock: true`. Without both, the pre-write check refuses it (row 5). The backend checks the same two conditions again just before it writes, and also refuses any device type off the allowlist. The plugin starts the helper with the flag only when its `disableUnlock` setting is the boolean `false`, refuses unlock in Node otherwise, and sends `allowUnlock: true` only on an unlock request with unlock on.
+**Lock, and unlock behind an opt-in (milestones M5a and M5b).** The device-type allowlist holds `be489wifi` (frozen at M2b) and `be489wifi2` (added from issue #2). A lock of either type can be locked through `set_locked`. **Unlock is refused unless the helper was started with `--unlock-enabled`** (see Launch command) **and** the request carries `allowUnlock: true`. Without both, the pre-write check refuses it (row 5). The backend checks the same two conditions again just before it writes, and also refuses any device type off the allowlist. The plugin starts the helper with the flag only when its `disableUnlock` setting is the boolean `false`, refuses unlock in Node otherwise, and sends `allowUnlock: true` only on an unlock request with unlock on.
 
 Tests drive the runtime with a synthetic backend. Separate tests check error classification against the real exception classes, with the network blocked.
 
@@ -204,7 +204,7 @@ There are 44 documented devicetypeIds. Each is classified explicitly, and the fu
 | Form | Example | `transportClass` | `commandPolicy` today |
 | --- | --- | --- | --- |
 | `…ble`, `…ble2`, `…ble3` | `be489ble2` | `ble` | `refused` (always, even if allowlisted) |
-| `be489wifi` | `be489wifi` | `wifi` | `eligible` (the only allowlisted form) |
+| `be489wifi`, `be489wifi2` | `be489wifi2` | `wifi` | `eligible` (the only allowlisted forms) |
 | Other `…wifi`, `…wifi2`, `…wifi3` | `be499wifi` | `wifi` | `not_allowlisted` |
 | `…wb`, `…wb2`, `…wb3` | `be489wb2` | `generation_form` | `not_allowlisted` |
 | Bare family prefix | `be489` | `family_form` | `not_allowlisted` |
@@ -218,7 +218,7 @@ There are 44 documented devicetypeIds. Each is classified explicitly, and the fu
 - Experimental: Arrive (`be459`), Sense Pro (`be889`) and the four Selene prefixes. Selene availability is unknown.
 - Read-only: Sense (`be479`).
 
-**D14 (frozen at M2b).** `COMMAND_ALLOWLIST` is `{"be489wifi"}`: the only devicetypeId confirmed on a real lock so far. Other forms are added only with evidence from a real lock: the other Wi-Fi forms, the `wb<n>` and bare-prefix forms, and the experimental families. `not_allowlisted` means documented but not in the allowlist. Bluetooth forms are refused even if allowlisted. Matching ignores case and surrounding whitespace.
+**D14.** `COMMAND_ALLOWLIST` is `{"be489wifi", "be489wifi2"}`: the only devicetypeIds confirmed on a real lock so far. `be489wifi` was frozen at M2b from a maintainer's own lock. `be489wifi2` was added on 2026-12-27 from a user's report (issue #2) with lock and unlock both confirmed by the cloud; no maintainer has tested it. Other forms are added only with evidence from a real lock: the other Wi-Fi forms, the `wb<n>` and bare-prefix forms, and the experimental families. `not_allowlisted` means documented but not in the allowlist. Bluetooth forms are refused even if allowlisted. Matching ignores case and surrounding whitespace.
 
 ### Pre-write check (`set_locked` refusal reasons)
 
@@ -230,7 +230,7 @@ The command worker runs these checks in this order on a snapshot from a fresh re
 | 1 | `ble_transport` | `commandPolicy` is `refused` |
 | 2 | `not_a_lock` | `commandPolicy` is `not_a_lock` |
 | 3 | `read_only_type` | `commandPolicy` is `read_only` |
-| 4 | `not_allowlisted` | `commandPolicy` is anything but `eligible` (every documented form except `be489wifi`) |
+| 4 | `not_allowlisted` | `commandPolicy` is anything but `eligible` (every documented form except `be489wifi` and `be489wifi2`) |
 | 5 | `unlock_not_allowed` | an unlock request, unless the helper was started with `--unlock-enabled` **and** the request has `allowUnlock: true` (both must be the boolean `true`) |
 | 6 | `disconnected` | `connected` is not `true` |
 | 7 | `operating_mode` | mode is not `schlage` or `not_reported` (HomeKit modes and unrecognised modes are refused) |
