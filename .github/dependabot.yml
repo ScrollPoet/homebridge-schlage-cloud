@@ -1,0 +1,21 @@
+# Weekly version updates. Security updates are a repository setting, not set here.
+#
+# There is no pip entry on purpose: such a pull request cannot pass CI. The
+# Python locks are compiled by uv from their .in files, each with a fixed
+# "exclude-newer" date, and the lock-check job fails on any difference.
+# Update them with scripts/lock-python.sh.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      npm-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
