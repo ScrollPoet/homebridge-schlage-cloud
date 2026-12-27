@@ -74,8 +74,8 @@ describe("new locks", () => {
 });
 
 describe("locks that get no commands", () => {
-  const PLUS = { deviceId: ID_A, deviceType: "be499wifi2", family: "encode_plus", commandPolicy: "not_allowlisted" };
-  const warned = () => log.at("warn").filter((m) => m.startsWith(`${logId(ID_A)}: device type be499wifi2 is recognized, but`));
+  const PLUS = { deviceId: ID_A, deviceType: "be499wifi", family: "encode_plus", commandPolicy: "not_allowlisted" };
+  const warned = () => log.at("warn").filter((m) => m.startsWith(`${logId(ID_A)}: device type be499wifi is recognized, but`));
 
   it("warns once per run for a known type that is not enabled", () => {
     for (let i = 0; i < 3; i++) d.applyList(list(PLUS), 1);

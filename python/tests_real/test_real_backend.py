@@ -178,7 +178,7 @@ def test_a_non_bool_locked_raises_before_anything(locked):
     assert lock.calls == []
 
 
-@pytest.mark.parametrize("device_type", ["be489wb", "be489wb2", "be489wifi3", "be499wifi", "be489ble2", "be489", "", None])
+@pytest.mark.parametrize("device_type", ["be489wb", "be489wb2", "be489wifi3", "be499wifi", "fe789wifi2", "be459", "be889", "be489ble2", "be489", "", None])
 @pytest.mark.parametrize("locked", [True, False])
 def test_non_allowlisted_type_is_refused_and_never_touched(device_type, locked):
     lock = TouchLock(device_type)
@@ -195,8 +195,9 @@ def test_lock_calls_lock_exactly_once(unlock_enabled):
 
 
 @pytest.mark.parametrize(("locked", "call"), [(True, "lock"), (False, "unlock")])
-def test_be489wifi2_is_writable(locked, call):
-    lock = TouchLock("be489wifi2")  # issue #2
+@pytest.mark.parametrize("device_type", ["be489wifi2", "be499wifi2", "be889wifi", "be459wifi"])
+def test_added_types_are_writable(device_type, locked, call):
+    lock = TouchLock(device_type)
     PyschlageBackend("x", unlock_enabled=True).write_locked(lock, locked, allow_unlock=True)
     assert lock.calls == [call]
 
@@ -289,6 +290,16 @@ def test_real_lock_sends_exactly_one_put(real_lock):
     # pyschlage wrote the PUT reply back into the object: this is why the
     # service must never read it.
     assert lock.is_jammed is True
+
+
+@pytest.mark.parametrize("device_type", sorted(policy.COMMAND_ALLOWLIST))
+@pytest.mark.parametrize(("locked", "state"), [(True, 1), (False, 0)])
+def test_every_allowlisted_type_takes_the_wifi_put(real_lock, device_type, locked, state):
+    # The pinned pyschlage picks the write path from the device type.
+    lock, transport = real_lock
+    lock.device_type = device_type
+    PyschlageBackend("x", unlock_enabled=True).write_locked(lock, locked, allow_unlock=True)
+    assert [(c["method"], c["json"]) for c in transport.calls] == [("put", {"attributes": {"lockState": state}})]
 
 
 def test_real_lock_failure_is_not_retried(real_lock):
@@ -397,7 +408,8 @@ class Capture(io.TextIOBase):
 def test_service_with_real_backend_locks_and_refuses_unlock(recorder, monkeypatch):
     # The M2b owner read, synthetically: allowlisted be489wifi, connected, no
     # opMode, contact only from connectivityUpdated (no lastTalkedTime).
-    assert policy.COMMAND_ALLOWLIST == frozenset({"be489wifi", "be489wifi2"})
+    assert policy.COMMAND_ALLOWLIST == frozenset(
+        {"be489wifi", "be489wifi2", "be499wifi2", "be889wifi", "be459wifi"})
     fresh = (datetime.now(timezone.utc) - timedelta(seconds=30)).isoformat()
     recorder.locks = [make_lock(0, device_type="be489wifi", operating_mode=None,
                                 diagnostics=diagnostics(None, fresh, deep_query_minutes=60))]

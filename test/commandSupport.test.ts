@@ -17,7 +17,7 @@ const BAD_TYPES: Array<[string, unknown]> = [
 
 describe("typeRefusal", () => {
   it("names the device type", () => {
-    expect(typeRefusal("be499wifi2")).toBe("device type be499wifi2 is not enabled for commands in this version. Nothing was sent.");
+    expect(typeRefusal("be499wifi")).toBe("device type be499wifi is not enabled for commands in this version. Nothing was sent.");
     expect(typeRefusal("x".repeat(32))).toContain("x".repeat(32));
   });
 
@@ -32,8 +32,8 @@ describe("supportNotice", () => {
   });
 
   it.each([
-    ["not_allowlisted", "be499wifi2", true, "warn",
-      `device type be499wifi2 is recognized, but this version does not send lock or unlock requests to this lock type. State and battery still work. To report this lock type: ${ISSUES_URL}`],
+    ["not_allowlisted", "be499wifi", true, "warn",
+      `device type be499wifi is recognized, but this version does not send lock or unlock requests to this lock type. State and battery still work. To report this lock type: ${ISSUES_URL}`],
     ["refused", "be489ble", true, "info",
       "device type be489ble is a Bluetooth type. The plugin never sends lock or unlock requests to Bluetooth types."],
     ["read_only", "be479", true, "info",

@@ -3,11 +3,13 @@
 Every devicetypeId form documented by pyschlage 2026.11.2 (PROTOCOL.md,
 "Device type IDs") is classified explicitly. Decision D14: a type enters
 ``COMMAND_ALLOWLIST`` only with evidence from a real lock. It holds
-``be489wifi`` (frozen at M2b, personally tested by a maintainer) and
-``be489wifi2`` (added 2026-12-27 from a user's report, issue #2; not
-personally tested). Bluetooth forms are always refused, whatever the allowlist
-says. An allowlisted type is still not commandable on its own: the pre-write
-check below runs on a fresh read before every write.
+``be489wifi`` (frozen at M2b, personally tested by a maintainer) and four types
+added 2026-12-27 that no maintainer of this project has tested:
+``be489wifi2`` (a user's report, issue #2), ``be499wifi2`` (pyschlage PR 621),
+``be889wifi`` (pyschlage issue 465 and PR 466) and ``be459wifi`` (Home
+Assistant core issue 150961). Bluetooth forms are always refused, whatever the
+allowlist says. An allowlisted type is still not commandable on its own: the
+pre-write check below runs on a fresh read before every write.
 
 The command clock is ``connectivityUpdatedAt`` (decision E1). Unlock (M5b) is
 refused here unless the helper process was started with ``--unlock-enabled``
@@ -103,10 +105,23 @@ _SUFFIX_TRANSPORT: dict[str, Transport] = {
 # - be489wifi: frozen at M2b (2026-12-13), a maintainer's own lock.
 # - be489wifi2: added 2026-12-27 from issue #2, a user's BE489WB on plugin
 #   0.1.0 and pyschlage 2026.11.2; lock and unlock both cloud-confirmed.
+# The next three were tested with pyschlage, not with this plugin:
+# - be499wifi2: added 2026-12-27 from pyschlage PR 621. The pyschlage
+#   maintainer ran its end-to-end diagnostics on a real Encode Plus (firmware
+#   05.00.01300215); Wi-Fi lock and unlock confirmed by a refresh after the write.
+# - be889wifi: added 2026-12-27 from pyschlage issue 465 and merged PR 466. The
+#   owner of a BE889WB (Sense Pro) reported that lock and unlock both work.
+# - be459wifi: added 2026-12-27 from Home Assistant core issue 150961. After a
+#   pyschlage fix, the reporter confirmed that lock and unlock work on their
+#   Arrive. The evidence is the owner's word only. Their one diagnostics
+#   snapshot showed connected: false; if that is normal for the Arrive, this
+#   plugin shows it as No Response and refuses commands (DISCONNECTED).
 # Other wifi forms, the wb<n> and bare-prefix forms and the experimental
 # families stay out until someone supplies the same evidence for them; they
 # classify as "not_allowlisted".
-COMMAND_ALLOWLIST: frozenset[str] = frozenset({"be489wifi", "be489wifi2"})
+COMMAND_ALLOWLIST: frozenset[str] = frozenset({
+    "be489wifi", "be489wifi2", "be499wifi2", "be889wifi", "be459wifi",
+})
 
 
 @dataclass(frozen=True)

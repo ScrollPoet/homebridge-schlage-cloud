@@ -22,7 +22,8 @@ Commands (M5a lock, M5b unlock behind an opt-in): ``write_locked`` calls
   the fourth of four independent unlock refusals.
 - A device type outside ``policy.COMMAND_ALLOWLIST`` raises
   ``CommandsDisabledError`` before touching the object. The allowlisted
-  types, ``be489wifi`` and ``be489wifi2``, take pyschlage's Wi-Fi path: one
+  types, ``be489wifi``, ``be489wifi2``, ``be499wifi2``, ``be889wifi`` and
+  ``be459wifi``, take pyschlage's Wi-Fi path: one
   ``PUT devices/{id}`` with ``{"attributes": {"lockState": 1}}`` (lock) or
   ``{"attributes": {"lockState": 0}}`` (unlock).
 - pyschlage writes the PUT reply back into the object; the service discards

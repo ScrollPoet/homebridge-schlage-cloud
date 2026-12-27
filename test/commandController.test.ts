@@ -293,8 +293,8 @@ describe("fast checks in onSet (§4.2)", () => {
   });
 
   describe("a type that is not enabled", () => {
-    const PLUS = { deviceType: "be499wifi2", commandPolicy: "not_allowlisted" } as const;
-    const REFUSED = "refused: device type be499wifi2 is not enabled for commands in this version. Nothing was sent.";
+    const PLUS = { deviceType: "be499wifi", commandPolicy: "not_allowlisted" } as const;
+    const REFUSED = "refused: device type be499wifi is not enabled for commands in this version. Nothing was sent.";
     const lines = () => log.at("info").filter((m) => m.includes("request refused"));
 
     it("names the type when a lock request is refused", async () => {

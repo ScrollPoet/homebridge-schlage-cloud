@@ -7,10 +7,14 @@ All notable changes to this project are listed here. The format follows [Keep a 
 ### Added
 
 - Lock and unlock commands for Encode BE489WB locks that report the `be489wifi2` device type, based on a user report (issue #2). Read support is unchanged.
+- Lock and unlock commands for three more device types, based on tests that others made with pyschlage on real locks. The maintainers of this project have not tested them, and read support is unchanged:
+  - `be499wifi2` (Encode Plus): the pyschlage maintainer's end-to-end run (pyschlage PR 621). Locks in native HomeKit mode are still skipped.
+  - `be889wifi` (Sense Pro): owner-tested (pyschlage issue 465 and PR 466).
+  - `be459wifi` (Arrive): owner-tested (Home Assistant core issue 150961).
 
 ### Changed
 
-- Locks whose device type is not enabled for commands: the log now names the type after each start, and again when a HomeKit request is refused. An unlock request to such a lock now gives the type as the main reason instead of only pointing to the Disable unlock setting. Which locks accept commands is unchanged.
+- Locks whose device type is not enabled for commands: the log now names the type after each start, and again when a HomeKit request is refused. An unlock request to such a lock now gives the type as the main reason instead of only pointing to the Disable unlock setting. This message change does not affect which locks accept commands.
 
 ### Fixed
 
