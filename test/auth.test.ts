@@ -98,6 +98,15 @@ describe("first sign-in", () => {
     });
   }
 
+  it("a rejected new token hints at a wrong clock; other failures do not", async () => {
+    helper.replies.push(fail("internal", "token_verification"), fail("network"));
+    auth.helperReady(helper);
+    await settle();
+    expect(log.at("warn")[0]).toMatch(/failed \(internal\/token_verification\); retrying in .*\. This computer's date or time may be wrong\.$/);
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(log.at("warn")[1]).toMatch(/failed \(network\); retrying in [^.]*\.$/);
+  });
+
   it("a transient failure retries after backoff, under the budget", async () => {
     helper.replies.push(fail("network"), fail("dns"), OK);
     auth.helperReady(helper);

@@ -109,6 +109,8 @@ export interface ListLocksResult {
   locks: LockSnapshot[];
   skipped: number;
   fetchSeq: number;
+  /** The helper's clock minus the HTTP `Date` of the reply, in seconds; null if unknown. For log lines only. */
+  clockSkewS: number | null;
 }
 
 export type SetLockedResult =
@@ -369,8 +371,11 @@ function validateHello(value: unknown): HelloResult {
   };
 }
 
+/** Any two dates Python can represent are closer than this. */
+const MAX_SKEW_S = 1e12;
+
 function validateListLocks(value: unknown): ListLocksResult {
-  const v = V.object(value, "result", ["locks", "skipped", "fetchSeq"]);
+  const v = V.object(value, "result", ["locks", "skipped", "fetchSeq", "clockSkewS"]);
   const fetchSeq = v.int("fetchSeq", 1, MAX_SEQ);
   const raw = v.raw("locks");
   if (!Array.isArray(raw) || raw.length > 64) throw new ResponseShapeError(v.child("locks"));
@@ -378,7 +383,7 @@ function validateListLocks(value: unknown): ListLocksResult {
   locks.forEach((s, i) => {
     if (s.fetchSeq !== fetchSeq) throw new ResponseShapeError(`result.locks[${i}].fetchSeq`);
   });
-  return { locks, skipped: v.int("skipped", 0, 1000), fetchSeq };
+  return { locks, skipped: v.int("skipped", 0, 1000), fetchSeq, clockSkewS: v.intOrNull("clockSkewS", -MAX_SKEW_S, MAX_SKEW_S) };
 }
 
 function validateSetLocked(value: unknown): SetLockedResult {

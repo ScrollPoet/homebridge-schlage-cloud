@@ -157,8 +157,19 @@ describe("validateResult", () => {
   });
 
   it("validates list_locks and requires every snapshot to carry the read's fetchSeq", () => {
-    expect(validateResult("list_locks", { locks: [snapshot()], skipped: 0, fetchSeq: 3 }).locks).toHaveLength(1);
-    expect(() => validateResult("list_locks", { locks: [snapshot()], skipped: 0, fetchSeq: 4 })).toThrow(ResponseShapeError);
+    expect(validateResult("list_locks", { locks: [snapshot()], skipped: 0, fetchSeq: 3, clockSkewS: null }).locks).toHaveLength(1);
+    expect(() => validateResult("list_locks", { locks: [snapshot()], skipped: 0, fetchSeq: 4, clockSkewS: null })).toThrow(ResponseShapeError);
+  });
+
+  it("validates clockSkewS: whole seconds or null, and present", () => {
+    const list = { locks: [], skipped: 0, fetchSeq: 1 };
+    for (const good of [0, 121, -10_800, null]) {
+      expect(validateResult("list_locks", { ...list, clockSkewS: good }).clockSkewS).toBe(good);
+    }
+    for (const bad of [1.5, "3", true, 1e13]) {
+      expect(() => validateResult("list_locks", { ...list, clockSkewS: bad })).toThrow(ResponseShapeError);
+    }
+    expect(() => validateResult("list_locks", list)).toThrow(ResponseShapeError);
   });
 
   it("validates each set_locked outcome", () => {

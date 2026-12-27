@@ -84,7 +84,7 @@
  */
 import type { EventEmitter } from "node:events";
 import { describe } from "./auth.js";
-import { typeRefusal } from "./commandSupport.js";
+import { staleContact, typeRefusal } from "./commandSupport.js";
 import { actionText, type LockRecord } from "./discovery.js";
 import { DEADLINES_MS, type RpcFailure, type RpcResult } from "./helper/helperClient.js";
 import type { ActionKind, ListLocksResult, LockSnapshot, RefusalReason, SetLockedParams, SetLockedResult } from "./helper/protocol.js";
@@ -142,6 +142,8 @@ export interface CommandControllerOptions {
   canCommand: () => boolean;
   record: (deviceId: string) => LockRecord | undefined;
   evaluate: (rec: LockRecord) => Evaluation;
+  /** A sentence to add to a line about stale contact while this computer's clock is off, else "". Wording only. */
+  clockHint?: () => string;
   /** Apply a `set_locked` snapshot (already / pre-write) through FetchOrder. */
   applySnapshot: (s: LockSnapshot, generation: number) => void;
   /** A `set_locked` refusal: its fresh read may have found the lock missing or disconnected. */
@@ -303,7 +305,7 @@ export class CommandController {
     // 3. Advisory eligibility on the cached snapshot (the helper decides on a fresh read).
     const s = rec.snapshot as LockSnapshot; // non-null: available
     const why = s.commandPolicy !== "eligible" ? typeRefusal(s.deviceType)
-      : !commandClockFresh(s, this.now()) ? "the lock has not been in contact with the Schlage cloud recently."
+      : !commandClockFresh(s, this.now()) ? staleContact(s, this.now()) + this.clockHint()
       : null;
     if (why !== null) {
       this.opts.log.info(`${rec.logId}: HomeKit ${verb} request refused: ${why}`);
@@ -312,6 +314,10 @@ export class CommandController {
 
     // 4. The queue table (§5.3).
     return verb === "lock" ? this.requestLock(rec) : this.requestUnlock(rec);
+  }
+
+  private clockHint(): string {
+    return this.opts.clockHint?.() ?? "";
   }
 
   private requestLock(rec: LockRecord): Promise<void> {
@@ -501,7 +507,8 @@ export class CommandController {
           return;
         }
         this.opts.applyRefusal(cmd.deviceId, result.reason, generation, result.fetchSeq);
-        this.opts.log.warn(`${cmd.logId}: ${verb} request refused by the fresh check (${result.reason.replace(/_/g, " ")}); ${secs} s. Nothing was sent.`);
+        this.opts.log.warn(`${cmd.logId}: ${verb} request refused by the fresh check (${result.reason.replace(/_/g, " ")}); ${secs} s. Nothing was sent.${
+          result.reason === "contact_stale" ? this.clockHint() : ""}`);
         this.finish(cmd, "not_allowed");
         return;
       case "already":

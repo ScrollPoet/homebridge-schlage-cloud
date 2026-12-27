@@ -20,6 +20,7 @@ import { EventEmitter } from "node:events";
 import { fileURLToPath } from "node:url";
 import type { API, DynamicPlatformPlugin, Logging, PlatformAccessory, PlatformConfig } from "homebridge";
 import { AuthController, type AuthBudget, type AuthHelper } from "./auth.js";
+import { ClockSkew } from "./clockSkew.js";
 import { CommandController } from "./commandController.js";
 import { guestHint } from "./commandSupport.js";
 import { Discovery, homeKitName, type LockRecord } from "./discovery.js";
@@ -81,6 +82,7 @@ export class SchlagePlatform implements DynamicPlatformPlugin {
   readonly log: Logger;
   readonly settings: Settings | null;
   readonly discovery: Discovery;
+  private readonly clockSkew: ClockSkew;
   private readonly accessories = new Map<string, LockAccessory>();
   /** Cached accessories whose context this plugin cannot use, by UUID. Left alone. */
   private readonly foreign = new Map<string, PlatformAccessory>();
@@ -108,6 +110,7 @@ export class SchlagePlatform implements DynamicPlatformPlugin {
     this.settings = parsed.ok ? parsed.settings : null;
     if (!parsed.ok) this.log.error(parsed.error);
 
+    this.clockSkew = new ClockSkew(this.log);
     this.discovery = new Discovery({
       log: this.log,
       redactor: this.redactor,
@@ -158,6 +161,7 @@ export class SchlagePlatform implements DynamicPlatformPlugin {
         canCommand: () => this.helperReady && (this.auth?.signedIn ?? false),
         record: (deviceId) => this.discovery.get(deviceId),
         evaluate: (rec) => this.evaluateLock(rec),
+        clockHint: () => this.clockSkew.hint(),
         applySnapshot: (snapshot, generation) => {
           if (this.discovery.applyCommandSnapshot(snapshot, generation)) this.accessories.get(snapshot.deviceId)?.applySnapshot(snapshot);
         },
@@ -316,6 +320,7 @@ export class SchlagePlatform implements DynamicPlatformPlugin {
 
   private onList(result: Parameters<Discovery["applyList"]>[0], generation: number): void {
     if (this.stopped) return;
+    this.clockSkew.observe(result.clockSkewS);
     const out = this.discovery.applyList(result, generation);
     for (const s of out.added) {
       const rec = this.discovery.get(s.deviceId);
@@ -433,11 +438,12 @@ export class SchlagePlatform implements DynamicPlatformPlugin {
     }
     const state = (next.current ?? "unknown").toUpperCase();
     const why = next.uncertain ? ` (${next.uncertain.replace(/_/g, " ")})` : "";
+    const hint = next.uncertain === "contact_stale" ? this.clockSkew.hint() : "";
     const action = rec.snapshot ? `; last action: ${actionText(rec.actionKind)}` : "";
     if (prev.unavailable !== null) {
-      this.log.info(`${rec.logId}: available, ${state}${why} (reported by the Schlage cloud${action}).`);
+      this.log.info(`${rec.logId}: available, ${state}${why} (reported by the Schlage cloud${action}).${hint}`);
     } else if (prev.current !== next.current || prev.uncertain !== next.uncertain) {
-      this.log.info(`${rec.logId} now ${state}${why} (reported by the Schlage cloud${action}).`);
+      this.log.info(`${rec.logId} now ${state}${why} (reported by the Schlage cloud${action}).${hint}`);
     }
   }
 }

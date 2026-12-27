@@ -44,7 +44,7 @@ from typing import IO, Any
 from . import __version__
 from .backend import Backend, CommandsDisabledError, FetchResult, UnlockDisabledError
 from .errors import ErrorInfo, Kind, Phase, classify, protocol_error
-from .mapping import build_snapshot, build_snapshots
+from .mapping import build_snapshot, build_snapshots, server_skew
 from .policy import RefusalReason, command_refusal, unlock_expired
 from .protocol import (
     MAX_LINE_BYTES,
@@ -231,13 +231,13 @@ class Service:
             return None
         return self._fail(req, ErrorInfo(Kind.BACKEND_UNAVAILABLE), **extra)
 
-    def _fetch(self) -> tuple[FetchResult, int, str]:
+    def _fetch(self) -> tuple[FetchResult, int, datetime]:
         # Numbered at the start: a slow read must not outrank one sent after it.
         with self._seq_mu:
             self._seq += 1
             seq = self._seq
         fetched = self._backend.fetch_locks()
-        fetched_at = iso(self._clock())
+        fetched_at = self._clock()
         for lock in fetched.locks:
             self._redactor.add_secret(getattr(lock, "device_id", None))
         for exc_type in fetched.unreadable:
@@ -265,9 +265,11 @@ class Service:
             fetched, seq, fetched_at = self._fetch()
         except Exception as exc:  # noqa: BLE001
             return self._fail(req, classify(exc, Phase.READ))
-        snapshots, skipped = build_snapshots(fetched.locks, fetched_at=fetched_at, fetch_seq=seq)
+        snapshots, skipped = build_snapshots(fetched.locks, fetched_at=iso(fetched_at), fetch_seq=seq)
         skipped += len(fetched.unreadable)
-        return encode_ok(req.id, {"locks": snapshots, "skipped": skipped, "fetchSeq": seq})
+        skew = server_skew(fetched.server_date, fetched_at)
+        return encode_ok(req.id, {"locks": snapshots, "skipped": skipped, "fetchSeq": seq,
+                                  "clockSkewS": None if skew is None else round(skew)})
 
     def _set_locked(self, req: Request) -> str:
         device_id = req.params["deviceId"]
@@ -283,7 +285,7 @@ class Service:
             target = next((lock for lock in locks if getattr(lock, "device_id", None) == device_id), None)
             if target is None:
                 return encode_ok(req.id, {"outcome": OUTCOME_REFUSED, "reason": REFUSED_MISSING, "fetchSeq": seq})
-            snapshot = build_snapshot(target, fetched_at=fetched_at, fetch_seq=seq)
+            snapshot = build_snapshot(target, fetched_at=iso(fetched_at), fetch_seq=seq)
             reason = command_refusal(snapshot, locked=locked, allow_unlock=allow_unlock,
                                      unlock_enabled=self._unlock_enabled, now=self._clock())
         except Exception as exc:  # noqa: BLE001 - nothing was written

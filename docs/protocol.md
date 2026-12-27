@@ -42,12 +42,13 @@ Tests drive the runtime with a synthetic backend. Separate tests check error cla
 | --- | --- | --- | --- |
 | `hello` | none | main | `{protocol, helperVersion, python, backend, pyschlage, loginCount, unlockEnabled}` |
 | `login` | `username` (non-empty string), `password` (non-empty string) | read | `{}` on success |
-| `list_locks` | none | read | `{locks: [snapshot…], skipped: n, fetchSeq}` |
+| `list_locks` | none | read | `{locks: [snapshot…], skipped: n, fetchSeq, clockSkewS}` |
 | `set_locked` | `deviceId` (string), `locked` (bool), `allowUnlock` (bool), `unlockUnresolved` (bool), `sendBy` (integer or `null`) | command | `{outcome, reason?, snapshot?, preConnectivityUpdatedAt?, preSnapshot?, fetchSeq}` |
 | `shutdown` | none | main | `{}`, then the helper exits |
 
 - **`hello`:** `backend` is `"available"` or `"unavailable"` (pyschlage not importable). `pyschlage` is the installed version or `null`. `loginCount` counts the password logins this helper process has made. `python` is the interpreter version. `unlockEnabled` is `true` only when the helper was started with `--unlock-enabled`; the plugin compares it with its own setting and refuses unlock until it restarts if they differ. The helper supports CPython 3.11 through 3.15. On 3.15 the `frozenlist` dependency installs as its pure-Python wheel, because no compiled 3.15 wheel is published.
 - **`login`:** its params are never logged or echoed by either side, not even their names. A `Request` object's `repr` shows only `id` and `method`.
+- **`list_locks`:** `skipped` counts the records that could not be read or have no device id. `clockSkewS` is the helper's clock minus the HTTP `Date` of the cloud's reply, in whole seconds (positive: this computer is ahead), or `null` if the reply had no usable date. Node uses it only to explain a wrong clock in the log. It never corrects a timestamp, and no freshness check or refusal depends on it.
 - **`set_locked` params:**
   - `unlockUnresolved`: used only for a lock request. `true` means that an earlier unlock of this lock ended without confirmation, so it may still take effect after the fresh read. The helper then writes the lock request even if the read already shows `locked`, and refuses it (`jammed`) if the read shows a jam.
   - `sendBy`: used only for an unlock request. The latest time the unlock may be sent, in milliseconds since the epoch, on the clock both processes share: 5 s after the HomeKit request. The helper checks it after its fresh read, right before the write, and refuses a late unlock (`unlock_expired`). A missing deadline, or one more than 5 s ahead, counts as late. Lock requests send `null`.

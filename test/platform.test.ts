@@ -35,7 +35,7 @@ class FakeHelper extends EventEmitter implements PlatformHelper {
   /** The params of every set_locked request, in order. */
   setLockedParams: Array<MethodMap["set_locked"]["params"]> = [];
   loginReplies: Array<Reply<"login">> = [];
-  list: () => Reply<"list_locks"> = () => ({ locks: [], skipped: 0, fetchSeq: 1 });
+  list: () => Reply<"list_locks"> = () => ({ locks: [], skipped: 0, fetchSeq: 1, clockSkewS: null });
   setLocked: () => Reply<"set_locked"> = () => ({ fail: { kind: "protocol", subkind: "unexpected" } });
   shutdowns = 0;
   fetchOrder: FetchOrder | null = null;
@@ -134,7 +134,7 @@ function lockList(over: Parameters<typeof snap>[0] = {}, ids: string[] = [ID]): 
     // Both clocks follow the read time, so every read shows a newer contact.
     const contact = isoAt(Date.now() - 60_000);
     const locks = ids.map((deviceId) => snap({ deviceId, lastContactAt: contact, connectivityUpdatedAt: contact, fetchSeq, ...over }));
-    return { locks, skipped: 0, fetchSeq };
+    return { locks, skipped: 0, fetchSeq, clockSkewS: null };
   };
 }
 
@@ -443,7 +443,7 @@ describe("availability", () => {
     const contact = isoAt(Date.now() - 60_000);
     helper.list = () => {
       const fetchSeq = helper.nextSeq();
-      return { locks: [snap({ deviceId: ID, lastContactAt: contact, contactStaleAfterS: 300, fetchSeq })], skipped: 0, fetchSeq };
+      return { locks: [snap({ deviceId: ID, lastContactAt: contact, contactStaleAfterS: 300, fetchSeq })], skipped: 0, fetchSeq, clockSkewS: null };
     };
     await vi.advanceTimersByTimeAsync(5 * 60_000);
     expect(await read(lock.getCharacteristic(C.LockCurrentState))).toEqual({ value: C.LockCurrentState.UNKNOWN });
@@ -468,9 +468,60 @@ describe("availability", () => {
 
   it("an empty list keeps the accessory and lets it go No Response (C5)", async () => {
     const acc = await startedWithOneLock();
-    helper.list = () => ({ locks: [], skipped: 0, fetchSeq: helper.nextSeq() });
+    helper.list = () => ({ locks: [], skipped: 0, fetchSeq: helper.nextSeq(), clockSkewS: null });
     await vi.advanceTimersByTimeAsync(121_000);
     expect(await read(lockService(acc).getCharacteristic(C.LockCurrentState))).toEqual(NO_RESPONSE);
+  });
+});
+
+describe("a wrong clock on this computer", () => {
+  const clockLines = (level: "warn" | "info") => log.at(level).filter((m) => m.startsWith("This computer's clock"));
+  /** Each read reports the next skew; the last one repeats. `at` is the contact time. */
+  function skewed(skews: Array<number | null>, at = () => Date.now() - 60_000): void {
+    helper.list = () => {
+      const fetchSeq = helper.nextSeq();
+      const contact = isoAt(at());
+      const clockSkewS = skews.length > 1 ? skews.shift()! : skews[0]!;
+      return { locks: [snap({ deviceId: ID, lastContactAt: contact, connectivityUpdatedAt: contact, fetchSeq })], skipped: 0, fetchSeq, clockSkewS };
+    };
+  }
+  async function start(minutes: number): Promise<void> {
+    makePlatform();
+    api.launch();
+    await settle();
+    await vi.advanceTimersByTimeAsync(minutes * 60_000);
+  }
+
+  it("warns once, with the size and the direction", async () => {
+    skewed([120, null, 121, 200, null, 10_800]);
+    await start(10);
+    expect(clockLines("warn")).toEqual([expect.stringMatching(/^This computer's clock is about 2 min fast compared with the Schlage cloud\./)]);
+    expect(clockLines("info")).toEqual([]);
+  });
+
+  it("says when it is corrected, and warns again if it goes wrong again", async () => {
+    skewed([-10_800, 119, 1, 0, -10_800]);
+    await start(10);
+    expect(clockLines("info")).toEqual(["This computer's clock agrees with the Schlage cloud again."]);
+    expect(clockLines("warn")).toHaveLength(2);
+    expect(clockLines("warn")[0]).toContain("about 3.0 h slow");
+  });
+
+  it("is named as the likely cause of stale contact and of the refusal, which still stands", async () => {
+    // This clock is 3 h slow, so a contact a minute ago lies in the future.
+    skewed([-10_800], () => Date.now() + 10_740_000);
+    await start(0);
+    const cause = " The likely cause: this computer's clock is about 3.0 h slow.";
+    expect(log.at("info")).toContain(
+      `${logId(ID)}: available, UNKNOWN (contact stale) (reported by the Schlage cloud; last action: thumbturn).${cause}`,
+    );
+    const target = lockService(api.registered[0]!).getCharacteristic(C.LockTargetState);
+    await write(target, C.LockTargetState.SECURED);
+    expect(log.at("info")).toContain(
+      `${logId(ID)}: HomeKit lock request refused: the lock has not been in contact with the Schlage cloud recently ` +
+        `(last contact 3.0 h in the future; limit 2.0 h).${cause}`,
+    );
+    expect(helper.setLockedParams).toEqual([]);
   });
 });
 
@@ -488,7 +539,7 @@ describe("a lock that is disconnected from the first read", () => {
   it("adds the guest hint only when battery and contact time are both missing", async () => {
     helper.list = () => {
       const fetchSeq = helper.nextSeq();
-      return { locks: [snap({ ...GUEST, fetchSeq }), snap({ ...GUEST, deviceId: ID2, batteryLevel: 50, fetchSeq })], skipped: 0, fetchSeq };
+      return { locks: [snap({ ...GUEST, fetchSeq }), snap({ ...GUEST, deviceId: ID2, batteryLevel: 50, fetchSeq })], skipped: 0, fetchSeq, clockSkewS: null };
     };
     makePlatform();
     api.launch();

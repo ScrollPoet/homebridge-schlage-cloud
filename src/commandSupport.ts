@@ -8,6 +8,7 @@
  * the type only when it is short and plain. Anything else gets generic wording.
  */
 import type { LockSnapshot } from "./helper/protocol.js";
+import { commandClockAt } from "./stateMapping.js";
 
 export const ISSUES_URL = "https://github.com/ScrollPoet/homebridge-schlage-cloud/issues";
 
@@ -21,6 +22,16 @@ function named(deviceType: unknown, generic: string): string {
 /** Why a request was refused, for "HomeKit … request refused: ". */
 export function typeRefusal(deviceType: unknown): string {
   return `${named(deviceType, "this device type")} is not enabled for commands in this version. Nothing was sent.`;
+}
+
+/** The refusal for a lock out of contact, with the numbers it was judged by. */
+export function staleContact(s: Pick<LockSnapshot, "connectivityUpdatedAt" | "contactStaleAfterS">, now: number): string {
+  const hours = (ms: number): string => (ms / 3_600_000).toFixed(1);
+  const at = commandClockAt(s);
+  const last = at === null ? "no contact time reported"
+    : at > now ? `last contact ${hours(at - now)} h in the future`
+    : `last contact ${hours(now - at)} h ago`;
+  return `the lock has not been in contact with the Schlage cloud recently (${last}; limit ${hours(s.contactStaleAfterS * 1000)} h).`;
 }
 
 export interface SupportNotice {

@@ -53,7 +53,7 @@ describe("backoff", () => {
 
 function list(n = 1, fetchSeq = 1): RpcResult<"list_locks"> {
   const locks = Array.from({ length: n }, () => snap({ fetchSeq }));
-  return { ok: true, result: { locks, skipped: 0, fetchSeq }, generation: 1 };
+  return { ok: true, result: { locks, skipped: 0, fetchSeq, clockSkewS: null }, generation: 1 };
 }
 function fail(kind: RpcFailure["kind"], subkind: string | null = null): RpcResult<"list_locks"> {
   return { ok: false, error: { kind, subkind, httpStatus: null, excType: null, outcomeUnknown: false }, generation: 1 };

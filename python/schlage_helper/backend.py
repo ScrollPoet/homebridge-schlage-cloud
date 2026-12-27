@@ -47,6 +47,9 @@ class FetchResult:
     unreadable: tuple[str, ...] = ()
     """For each record that could not be read, the exception's class name. Never its text."""
 
+    server_date: str | None = None
+    """The reply's HTTP ``Date`` header, if any."""
+
 
 class Backend(Protocol):
     """What the service needs from a cloud backend.
@@ -142,7 +145,7 @@ class PyschlageBackend:
                 error = exc
         if error is not None and not locks:
             raise error
-        return FetchResult(locks, tuple(unreadable))
+        return FetchResult(locks, tuple(unreadable), response.headers.get("Date"))
 
     def write_locked(self, lock: object, locked: bool, *, allow_unlock: bool) -> None:
         from .policy import COMMAND_ALLOWLIST

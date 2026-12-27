@@ -244,3 +244,18 @@ def build_snapshots(
         except MappingError:
             skipped += 1
     return snapshots, skipped
+
+
+def server_skew(date_header: str | None, fetched: datetime) -> float | None:
+    """Local clock minus the server's HTTP Date (1 s resolution)."""
+    if not date_header:
+        return None
+    try:
+        from email.utils import parsedate_to_datetime
+
+        server = parsedate_to_datetime(date_header)
+    except Exception:  # noqa: BLE001
+        return None
+    if server is None or server.tzinfo is None:
+        return None
+    return round((fetched - server).total_seconds(), 1)

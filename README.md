@@ -193,6 +193,7 @@ Start with the Homebridge log. Lines from this plugin refer to each lock as `loc
 | --- | --- |
 | `Schlage username or password is not set.` | Enter both in the plugin settings. |
 | `Schlage rejected the sign-in: wrong email or password, or the account is temporarily locked…` | Fix them, then **restart**: after a rejected password the plugin does not try again until it restarts. |
+| `Signing in to the Schlage cloud failed (internal/token_verification)…This computer's date or time may be wrong.` | Correct the date and time on the computer that runs Homebridge. The plugin tries again on its own. |
 | `Sign-in limit reached (3 per hour)` | Wait. The plugin never signs in more than 3 times an hour, including across restarts. |
 | `Schlage refused the sign-in until the account is fixed in the Schlage Home app…` | Open the Schlage Home app and finish what it asks (for example a password reset). |
 | `…a sign-in step this plugin does not support (such as multi-factor authentication).` | Not supported. |
@@ -207,7 +208,9 @@ Start with the Homebridge log. Lines from this plugin refer to each lock as `loc
 | `Signed in, but this Schlage account lists no locks.` | Check in the Schlage Home app that this account owns the lock. A lock that was added directly to Apple Home may not be in the Schlage cloud at all. |
 | Unknown | The lock has not checked in with the cloud recently, or a request's outcome is not yet known. It clears on the next good read. |
 | `HomeKit lock request refused: device type be499wifi is not enabled for commands in this version. Nothing was sent.` | Your line names your own lock's type. Only `be489wifi`, `be489wifi2`, `be499wifi2`, `be889wifi` and `be459wifi` locks accept commands. Reads still work. See [Supported locks](#supported-locks) for how to report the type. |
-| `…refused: the lock has not been in contact with the Schlage cloud recently.` | Wait for the lock's next check-in, or use the Schlage Home app. |
+| `…refused: the lock has not been in contact with the Schlage cloud recently (last contact 3.4 h ago; limit 2.0 h).` | Wait for the lock's next check-in, or use the Schlage Home app. If this happens often, open an issue and include this line. |
+| `This computer's clock is about … compared with the Schlage cloud.` | Correct the date and time on the computer that runs Homebridge. Until then, locks can show Unknown and requests can be refused. |
+| `The Schlage cloud listed 1 lock(s) with incomplete data; they are skipped.` | Your other locks keep working. If it does not clear, open an issue. |
 | `HomeKit asked to unlock. Unlock is off in the plugin settings (Disable unlock); nothing was sent.` | That is the default. See [Unlock (off by default)](#unlock-off-by-default). |
 | `Helper unlock setting does not match the plugin setting; unlock is refused until the plugin restarts.` | Restart the plugin's bridge. If it happens again, it is a bug: please open an issue. |
 | `did not confirm LOCKED within 30 s … No retry` (or `UNLOCKED`) | The request was sent once and was not confirmed in time. **Check the door.** It may still lock or unlock later. |

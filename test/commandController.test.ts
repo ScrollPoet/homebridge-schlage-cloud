@@ -65,7 +65,7 @@ class FakeHelper extends EventEmitter implements CommandHelper {
 
   readAll(): ListLocksResult {
     const fetchSeq = ++this.seq;
-    return { locks: [...this.locks.keys()].map((id) => this.snapshot(id, fetchSeq)), skipped: 0, fetchSeq };
+    return { locks: [...this.locks.keys()].map((id) => this.snapshot(id, fetchSeq)), skipped: 0, fetchSeq, clockSkewS: null };
   }
 
   request(method: "set_locked", params: SetLockedParams): Promise<RpcResult<"set_locked">>;
@@ -161,7 +161,7 @@ function addLock(id: string, over: Partial<FakeLock> = {}, snapOver: Parameters<
   helper.locks.set(id, { state: "unlocked", stamp: Date.now() - 60_000, action: "thumbturn", ...over });
   const fetchSeq = ++helper.seq;
   const locks = [...helper.locks.keys()].map((k) => (k === id ? ({ ...helper.snapshot(k, fetchSeq), ...snapOver } as LockSnapshot) : helper.snapshot(k, fetchSeq)));
-  discovery.applyList({ locks, skipped: 0, fetchSeq }, helper.generation);
+  discovery.applyList({ locks, skipped: 0, fetchSeq, clockSkewS: null }, helper.generation);
 }
 
 /** A poll result, as the platform hands it to the controller (not an own read). */
@@ -297,6 +297,15 @@ describe("fast checks in onSet (§4.2)", () => {
     addLock(ID, {}, over as Parameters<typeof snap>[0]);
     await expect(ctl.handleSet(ID, "secured")).rejects.toMatchObject({ status: "not_allowed" });
     expect(helper.calls).toEqual([]);
+  });
+
+  it("a refusal for stale contact gives the age and the limit", async () => {
+    addLock(ID, {}, { connectivityUpdatedAt: isoAt(Date.now() - 3.4 * 3_600_000), contactStaleAfterS: 7_200 });
+    await expect(ctl.handleSet(ID, "secured")).rejects.toMatchObject({ status: "not_allowed" });
+    expect(log.at("info")).toContain(
+      `${logId(ID)}: HomeKit lock request refused: the lock has not been in contact with the Schlage cloud recently ` +
+        "(last contact 3.4 h ago; limit 2.0 h).",
+    );
   });
 
   describe("a type that is not enabled", () => {

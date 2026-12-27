@@ -62,6 +62,7 @@ class Transport:
         self.reply = reply
         self.status = status
         self.locks = list(locks)
+        self.headers = {"Content-Type": "application/json"}
 
     def __call__(self, method, url, **kwargs):
         import requests
@@ -70,7 +71,7 @@ class Transport:
         resp = requests.Response()
         resp.status_code = self.status
         resp._content = json.dumps(self.locks if method == "get" else self.reply).encode()
-        resp.headers["Content-Type"] = "application/json"
+        resp.headers.update(self.headers)
         resp.url = url
         return resp
 
@@ -207,6 +208,13 @@ def test_a_bad_record_keeps_the_good_locks(cloud, shape):
     fetched = backend.fetch_locks()
     assert [lock.device_id for lock in fetched.locks] == [SYNTHETIC_DEVICE_ID, good]
     assert len(fetched.unreadable) == 1 and fetched.unreadable[0].isidentifier()
+
+
+def test_the_date_header_arrives_through_a_real_response(cloud):
+    backend = signed_in()
+    assert backend.fetch_locks().server_date is None
+    cloud.headers["date"] = "Sun, 13 Dec 2026 17:00:00 GMT"  # header names ignore case
+    assert backend.fetch_locks().server_date == "Sun, 13 Dec 2026 17:00:00 GMT"
 
 
 def test_the_read_fails_if_every_record_is_bad(cloud):

@@ -220,7 +220,9 @@ export class AuthController {
       return;
     }
     const delay = this.backoff.next(err);
-    this.opts.log.warn(`Signing in to the Schlage cloud failed (${describe(err)}); retrying in ${minutes(delay)}.`);
+    // The sign-in library rejects a new token when this clock is about an hour fast.
+    const hint = err.subkind === "token_verification" ? " This computer's date or time may be wrong." : "";
+    this.opts.log.warn(`Signing in to the Schlage cloud failed (${describe(err)}); retrying in ${minutes(delay)}.${hint}`);
     this.setState("backoff");
     this.schedule(delay, epoch);
   }

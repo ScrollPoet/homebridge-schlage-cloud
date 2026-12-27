@@ -169,7 +169,7 @@ export function commandClockFresh(s: LockSnapshot, now: number): boolean {
 }
 
 /** `connectivityUpdatedAt` in ms, or null. */
-export function commandClockAt(s: LockSnapshot): number | null {
+export function commandClockAt(s: Pick<LockSnapshot, "connectivityUpdatedAt">): number | null {
   if (s.connectivityUpdatedAt === null) return null;
   const t = Date.parse(s.connectivityUpdatedAt);
   return Number.isNaN(t) ? null : t;

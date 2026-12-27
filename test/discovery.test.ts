@@ -37,7 +37,7 @@ beforeEach(() => {
 
 function list(...locks: Array<Partial<Record<keyof LockSnapshot, unknown>>>): ListLocksResult {
   seq += 1;
-  return { locks: locks.map((o) => snap({ ...o, fetchSeq: seq })), skipped: 0, fetchSeq: seq };
+  return { locks: locks.map((o) => snap({ ...o, fetchSeq: seq })), skipped: 0, fetchSeq: seq, clockSkewS: null };
 }
 
 describe("new locks", () => {
@@ -111,8 +111,8 @@ describe("known locks", () => {
     d.applyList(list({ deviceId: ID_A, lockState: "unlocked" }), 1);
     expect(d.get(ID_A)).toMatchObject({ appliedAt: T0 + 30_000, lastKnownTarget: "unsecured" });
     // A straggler from an older read, and one from a replaced helper.
-    d.applyList({ locks: [snap({ deviceId: ID_A, lockState: "locked", fetchSeq: 1 })], skipped: 0, fetchSeq: 1 }, 1);
-    d.applyList({ locks: [snap({ deviceId: ID_A, lockState: "locked", fetchSeq: 99 })], skipped: 0, fetchSeq: 99 }, 0);
+    d.applyList({ locks: [snap({ deviceId: ID_A, lockState: "locked", fetchSeq: 1 })], skipped: 0, fetchSeq: 1, clockSkewS: null }, 1);
+    d.applyList({ locks: [snap({ deviceId: ID_A, lockState: "locked", fetchSeq: 99 })], skipped: 0, fetchSeq: 99, clockSkewS: null }, 0);
     expect(d.get(ID_A)?.snapshot?.lockState).toBe("unlocked");
   });
 
@@ -120,11 +120,11 @@ describe("known locks", () => {
     d.applyList(list({ deviceId: ID_A }), 1);
     const older = d.get(ID_A)!.snapshot!.fetchSeq;
     expect(d.applyCommandSnapshot(snap({ deviceId: ID_A, lockState: "unlocked", fetchSeq: older + 2 }), 1)).toBe(true);
-    d.applyList({ locks: [snap({ deviceId: ID_B, fetchSeq: older + 1 })], skipped: 0, fetchSeq: older + 1 }, 1);
+    d.applyList({ locks: [snap({ deviceId: ID_B, fetchSeq: older + 1 })], skipped: 0, fetchSeq: older + 1, clockSkewS: null }, 1);
     expect(d.get(ID_A)?.presence).toBe("present");
-    d.applyList({ locks: [snap({ deviceId: ID_A, operatingMode: "homekit", fetchSeq: older + 1 })], skipped: 0, fetchSeq: older + 1 }, 1);
+    d.applyList({ locks: [snap({ deviceId: ID_A, operatingMode: "homekit", fetchSeq: older + 1 })], skipped: 0, fetchSeq: older + 1, clockSkewS: null }, 1);
     expect(d.get(ID_A)?.presence).toBe("present");
-    d.applyList({ locks: [snap({ deviceId: ID_B, fetchSeq: older + 3 })], skipped: 0, fetchSeq: older + 3 }, 1);
+    d.applyList({ locks: [snap({ deviceId: ID_B, fetchSeq: older + 3 })], skipped: 0, fetchSeq: older + 3, clockSkewS: null }, 1);
     expect(d.get(ID_A)?.presence).toBe("missing");
   });
 

@@ -299,6 +299,7 @@ class FakeBackend:
         write_error: BaseException | None = None,
         unlock_enabled: bool = False,
         unreadable: tuple[str, ...] = (),
+        server_date: str | None = None,
     ) -> None:
         self.specs = [dict(s) for s in (specs or [{}])]
         for spec in self.specs:
@@ -316,6 +317,7 @@ class FakeBackend:
         self.write_error = write_error
         self.unlock_enabled = unlock_enabled is True
         self.unreadable = unreadable
+        self.server_date = server_date
         self.never = threading.Event()
         self.events: list[tuple[str, str]] = []
         self.writes: list[tuple[str, bool]] = []
@@ -372,7 +374,7 @@ class FakeBackend:
                     values.setdefault("lock_state_metadata", FakeLockStateMetadata(state["action"]))
                 locks.append(make_lock(state["raw"], **values))
         self._record("fetch_returned")
-        return FetchResult(locks, self.unreadable)
+        return FetchResult(locks, self.unreadable, self.server_date)
 
     @staticmethod
     def _apply_due(state: dict[str, Any], now: datetime) -> None:

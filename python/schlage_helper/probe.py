@@ -62,7 +62,7 @@ from typing import Any
 from . import __version__ as HELPER_VERSION
 from .backend import PyschlageBackend, installed_version
 from .errors import Phase, classify
-from .mapping import build_snapshot
+from .mapping import build_snapshot, server_skew
 from .redact import Redactor, log_id
 
 PROBE_VERSION = 3
@@ -468,21 +468,6 @@ def presence_record(lock: object) -> dict[str, Any]:
     except Exception:  # noqa: BLE001
         diag = {}
     return {"lockAttributes": attrs, "deviceJsonKeys": field_presence(diag)}
-
-
-def server_skew(date_header: str | None, fetched: datetime) -> float | None:
-    """Local clock minus the server's HTTP Date (1 s resolution)."""
-    if not date_header:
-        return None
-    try:
-        from email.utils import parsedate_to_datetime
-
-        server = parsedate_to_datetime(date_header)
-    except Exception:  # noqa: BLE001
-        return None
-    if server is None or server.tzinfo is None:
-        return None
-    return round((fetched - server).total_seconds(), 1)
 
 
 def read_once(backend: PyschlageBackend, seq: int, tracker: Tracker, first: bool,

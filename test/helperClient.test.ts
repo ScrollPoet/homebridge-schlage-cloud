@@ -193,7 +193,7 @@ describe("start-up", () => {
 describe("requests", () => {
   it("validates list_locks results", async () => {
     await started();
-    child().handler = (req) => child().reply({ id: req.id, ok: true, result: { locks: [snapshot()], skipped: 0, fetchSeq: 1 } });
+    child().handler = (req) => child().reply({ id: req.id, ok: true, result: { locks: [snapshot()], skipped: 0, fetchSeq: 1, clockSkewS: null } });
     const r = await client.request("list_locks", {});
     expect(r.ok && r.result.locks[0]?.deviceType).toBe("be489wifi");
     expect(r.generation).toBe(1);
@@ -206,7 +206,7 @@ describe("requests", () => {
     const cmd = client.request("set_locked", { deviceId: "d", locked: true, allowUnlock: false, unlockUnresolved: false, sendBy: null });
     expect(client.isWorkerBusy("read") && client.isWorkerBusy("command")).toBe(true);
     child().reply({ id: child().last("set_locked").id, ok: true, result: { outcome: "refused", reason: "no_contact_time", fetchSeq: 2 } });
-    child().reply({ id: child().last("list_locks").id, ok: true, result: { locks: [], skipped: 0, fetchSeq: 1 } });
+    child().reply({ id: child().last("list_locks").id, ok: true, result: { locks: [], skipped: 0, fetchSeq: 1, clockSkewS: null } });
     expect((await cmd).ok && (await read).ok).toBe(true);
     expect(client.isWorkerBusy("read") || client.isWorkerBusy("command")).toBe(false);
   });
@@ -229,7 +229,7 @@ describe("requests", () => {
     expect(await p).toMatchObject({ ok: false, error: { kind: "local", subkind: "timeout", outcomeUnknown: false } });
     expect(client.isWorkerBusy("read")).toBe(true);
     expect(() => client.request("list_locks", {})).toThrow(WorkerBusyError);
-    child().reply({ id: child().last("list_locks").id, ok: true, result: { locks: [], skipped: 0, fetchSeq: 1 } });
+    child().reply({ id: child().last("list_locks").id, ok: true, result: { locks: [], skipped: 0, fetchSeq: 1, clockSkewS: null } });
     expect(client.isWorkerBusy("read")).toBe(false);
     expect(events.settled.at(-1)).toMatchObject({ method: "list_locks", late: true, via: "response" });
     expect(log.at("debug").join()).toContain("late, discarded");

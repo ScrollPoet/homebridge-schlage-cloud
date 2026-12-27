@@ -231,6 +231,23 @@ def test_list_locks_reports_each_locks_own_threshold():
     assert [s["contactStaleAfterS"] for s in locks] == [7320, 1920, 7200]
 
 
+def clock_skew(server_date):
+    at = datetime(2026, 12, 13, 17, 0, 2, 600_000, tzinfo=timezone.utc)
+    service, out, _ = make_service(FakeBackend(server_date=server_date), clock=lambda: at)
+    send(service, {"id": 1, "method": "list_locks"})
+    return out.wait(1)[0]["result"]["clockSkewS"]
+
+
+def test_clock_skew_is_local_time_minus_the_http_date():
+    assert clock_skew("Sun, 13 Dec 2026 17:00:00 GMT") == 3
+    assert clock_skew("Sun, 13 Dec 2026 20:00:02 GMT") == -10_799
+
+
+def test_clock_skew_is_null_without_a_usable_date():
+    for header in (None, "", "garbage", "Sun, 99 Dec 2026 17:00:00 GMT", "2026-12-13T17:00:00Z"):
+        assert clock_skew(header) is None, header
+
+
 def test_both_kinds_of_bad_record_are_counted_as_skipped():
     backend = FakeBackend([{}, {"device_id": ""}], unreadable=("KeyError", "TypeError"))
     service, out, _ = make_service(backend)
@@ -249,7 +266,7 @@ def test_no_content_of_a_bad_record_reaches_output_or_log(monkeypatch):
                 raise ValueError(f"cannot read {record!r}")
             return make_lock()
 
-    response = types.SimpleNamespace(json=lambda: ["good", {"name": PLANTED_SECRET, "users": [PLANTED_EMAIL]}])
+    response = types.SimpleNamespace(headers={}, json=lambda: ["good", {"name": PLANTED_SECRET, "users": [PLANTED_EMAIL]}])
     for name, content in {
         "pyschlage": {"request": types.SimpleNamespace(get_locks=lambda: "get")},
         "pyschlage.common": {"send": lambda auth, req: response},

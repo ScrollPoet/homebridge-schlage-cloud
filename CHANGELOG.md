@@ -4,6 +4,14 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- A warning when this computer's clock is more than 2 minutes off, since a wrong clock makes locks look out of contact. A failed sign-in that a wrong clock can cause now says so too. Nothing is corrected automatically, and no safety check changes.
+
+### Changed
+
+- When a request is refused because the lock has not been in contact recently, the log now gives the time since the last contact and the limit.
+
 ### Fixed
 
 - The log now says when the Schlage account lists no locks, and why a lock shows No Response from the first read on. For a lock seen through a shared (guest) account, it says to use the owner's account.
