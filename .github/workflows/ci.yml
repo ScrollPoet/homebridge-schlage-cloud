@@ -149,3 +149,19 @@ jobs:
         env:
           SCHLAGE_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
         run: npm test
+
+  # Live check, not a test: is GitHub's private vulnerability reporting on?
+  # One unauthenticated request to api.github.com. Fails only if it is off.
+  security-contact:
+    name: Private vulnerability reporting is on
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Ask GitHub
+        run: scripts/check-security-contact.sh
