@@ -7,6 +7,8 @@ All notable changes to this project are listed here. The format follows [Keep a 
 ### Fixed
 
 - The log now says when the Schlage account lists no locks, and why a lock shows No Response from the first read on. For a lock seen through a shared (guest) account, it says to use the owner's account.
+- On a Mac, a Python built for Intel is now skipped, so an Apple silicon Python found later is used. If there is no other, the plugin says so at once instead of failing during the download: a required package no longer supports Intel Macs.
+- When no supported Python is found, the log says where the plugin looked. When `pythonPath` cannot be used, it says why.
 
 ## [0.1.2] - 2026-12-27
 

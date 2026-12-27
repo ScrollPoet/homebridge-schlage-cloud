@@ -18,7 +18,7 @@ This project is unofficial. It is not affiliated with, endorsed by, or supported
 ## Requirements
 
 - Homebridge 2.x, on Node.js 22.12 or later, 24 or 26.
-- macOS on Apple silicon, or 64-bit Linux (x86_64 or aarch64). Windows and 32-bit ARM Linux (for example, 32-bit Raspberry Pi OS) are not supported.
+- macOS on Apple silicon, or 64-bit Linux (x86_64 or aarch64). macOS on Intel, Windows and 32-bit ARM Linux (for example, 32-bit Raspberry Pi OS) are not supported.
 - **CPython 3.11, 3.12, 3.13, 3.14 or 3.15**, including its `venv` module. See [Python](#python).
 - Internet access to the Schlage cloud, and to `pypi.org` on first start and after some updates. See [What the plugin downloads](#what-the-plugin-downloads).
 - A Schlage Home account that signs in with an email address and password. Accounts that need multi-factor authentication are not supported.
@@ -177,12 +177,13 @@ Start with the Homebridge log. Lines from this plugin refer to each lock as `loc
 
 | The log says | What to do |
 | --- | --- |
-| `No supported Python found. Install CPython 3.11-3.15, or set pythonPath.` | Install a supported Python. If one is installed, set `pythonPath` to its full path (see [Python](#python)). |
-| `The configured pythonPath is not an absolute path to an executable file, or is not CPython 3.11-3.15.` | Fix the path. It must start with `/` and point at the interpreter itself. |
+| `No supported Python found on Homebridge's PATH, in /opt/homebrew/bin or in /usr/local/bin.` | Install a supported Python. If one is installed somewhere else, set `pythonPath` to its full path (see [Python](#python)). Versions that were found but cannot be used are listed at the end of the line. |
+| `The configured pythonPath cannot be used.` | The end of the line says why. The path must start with `/` and point at the interpreter itself, and the user Homebridge runs as must be able to execute it. |
+| `This Python is built for Intel Macs, and a required package (cryptography) no longer supports them.` | On an Apple silicon Mac, install an arm64 Python and set `pythonPath` to it. On an Intel Mac, run Homebridge on 64-bit Linux instead. |
 | `Python's venv/ensurepip module is missing.` | On Debian or Ubuntu, install `python3-venv`. |
 | `Could not download the Python packages from PyPI (network error). Will retry.` | Check the internet connection, DNS and any proxy. The plugin retries on its own. |
 | `A downloaded package did not match its pinned hash. Nothing was installed.` | Do not work around this. Open an issue. |
-| `No prebuilt package (wheel) exists for this platform and Python version.` | Your platform or Python build is not supported. Try a different supported Python version. |
+| `No prebuilt package (wheel) exists for this platform and Python version.` | Your platform or Python build is not supported. |
 | `Not enough disk space…` or `Homebridge storage is not writable…` | Free space, or fix the storage directory's permissions. |
 | `The Schlage helper failed its start-up check…` | Restart the plugin's bridge. If it happens again, turn on debug logging, restart, and open an issue with the redacted log. |
 

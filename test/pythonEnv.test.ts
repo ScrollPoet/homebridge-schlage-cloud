@@ -258,6 +258,70 @@ describe("interpreter discovery (B1)", () => {
   });
 });
 
+describe("Intel Macs, and what a discovery error says", () => {
+  const INTEL = { machine: "x86_64" };
+  const LINUX = { machine: "x86_64", platform: "linux" };
+  const failure = async (extra: Partial<EnsureOptions> = {}) =>
+    (await ensurePythonEnvironment(options(extra)).catch((e: unknown) => e)) as PythonEnvError;
+  const built = () => world.count((c) => c.args.includes("venv") || c.args.includes("pip"));
+
+  it("skips an Intel macOS Python for a later arm64 one; x86_64 Linux is fine", async () => {
+    await fakeExecutable("python3.14", cpython([3, 14, 9], INTEL));
+    const arm = await fakeExecutable("python3.13", cpython([3, 13, 2]));
+    world.helloPython = "3.13.2";
+    expect((await ensurePythonEnvironment(options())).interpreter.path).toBe(arm);
+    const linux = await fakeExecutable("python3.14", cpython([3, 14, 9], LINUX));
+    world.helloPython = "3.14.9";
+    expect((await ensurePythonEnvironment(options())).interpreter.path).toBe(linux);
+  });
+
+  it("with only an Intel macOS Python, stops before any venv or pip call", async () => {
+    await fakeExecutable("python3.14", cpython([3, 14, 9], INTEL));
+    const err = await failure();
+    expect(err).toMatchObject({ failure: "intel_mac", retryable: false });
+    expect(err.message).toMatch(/^This Python is built for Intel Macs, .* run Homebridge on 64-bit Linux instead\.$/);
+    expect(built()).toBe(0);
+  });
+
+  it("fails the same way when pythonPath points at one", async () => {
+    const pythonPath = await fakeExecutable("custom", cpython([3, 14, 9], INTEL));
+    await fakeExecutable("python3.14", cpython([3, 14, 9]));
+    expect(await failure({ pythonPath })).toMatchObject({ failure: "intel_mac" });
+    expect(built()).toBe(0);
+  });
+
+  it("names the places searched, but no PATH entry", async () => {
+    const { message } = await failure();
+    expect(message).toContain("on Homebridge's PATH, in /opt/homebrew/bin or in /usr/local/bin.");
+    expect(message).toContain("set pythonPath to its full path");
+    expect(message).not.toContain(binDir);
+  });
+
+  it("says what is wrong with pythonPath, without printing it", async () => {
+    const plain = join(binDir, "plain");
+    await writeFile(plain, "", { mode: 0o644 });
+    const cases: Array<[string, string]> = [
+      ["relative/python", "it is not an absolute path"],
+      [join(binDir, "missing"), "there is no such file"],
+      [binDir, "it is not a file"],
+      [plain, "the Homebridge user may not execute it"],
+      [await fakeExecutable("not-python"), "it did not run as a Python interpreter"],
+      [await fakeExecutable("pypy", cpython([3, 12, 0], { impl: "pypy" })), "it is not CPython"],
+      [await fakeExecutable("old", cpython([3, 9, 1])), "it is Python 3.9.1; CPython 3.11-3.15 is needed"],
+    ];
+    for (const [pythonPath, why] of cases) {
+      const err = await failure({ pythonPath });
+      expect(err.failure).toBe("python_path_invalid");
+      expect(err.message).toBe(`The configured pythonPath cannot be used. (${why})`);
+    }
+  });
+
+  it("names a Python that is too old", async () => {
+    await fakeExecutable("python3", cpython([3, 8, 12]));
+    expect((await failure()).message).toMatch(/ Otherwise install it\. \(found: python3 3\.8\.12\)$/);
+  });
+});
+
 describe("ensurePythonEnvironment", () => {
   beforeEach(async () => {
     await fakeExecutable("python3.14", cpython([3, 14, 9]));

@@ -75,6 +75,7 @@ export type EnvFailure =
   | "unsupported_platform"
   | "python_path_invalid"
   | "no_interpreter"
+  | "intel_mac"
   | "venv_missing"
   | "network"
   | "no_wheel"
@@ -88,8 +89,14 @@ export type EnvFailure =
 
 const FAILURE_TEXT: Record<EnvFailure, string> = {
   unsupported_platform: "This platform is not supported (Windows and 32-bit ARM are not supported in this release).",
-  python_path_invalid: "The configured pythonPath is not an absolute path to an executable file, or is not CPython 3.11-3.15.",
-  no_interpreter: "No supported Python found. Install CPython 3.11-3.15, or set pythonPath.",
+  python_path_invalid: "The configured pythonPath cannot be used.",
+  no_interpreter:
+    "No supported Python found on Homebridge's PATH, in /opt/homebrew/bin or in /usr/local/bin. " +
+    "If CPython 3.11-3.15 is installed somewhere else, set pythonPath to its full path. Otherwise install it.",
+  intel_mac:
+    "This Python is built for Intel Macs, and a required package (cryptography) no longer supports them. " +
+    "On an Apple silicon Mac, install an arm64 Python and set pythonPath to it, for example /opt/homebrew/bin/python3.14. " +
+    "On an Intel Mac the plugin cannot run under macOS; run Homebridge on 64-bit Linux instead.",
   venv_missing: "Python's venv/ensurepip module is missing. On Debian or Ubuntu, install the python3-venv package.",
   network: "Could not download the Python packages from PyPI (network error). Will retry.",
   no_wheel: "No prebuilt package (wheel) exists for this platform and Python version.",
@@ -278,7 +285,7 @@ const PROBE_SCRIPT = [
 
 type Probe =
   | { ok: true; info: InterpreterInfo }
-  | { ok: false; why: "no_output" | "not_cpython" | "version" | "venv_missing"; version?: string };
+  | { ok: false; why: "no_output" | "not_cpython" | "version" | "intel_mac" | "venv_missing"; version?: string };
 
 function inRange(major: number, minor: number): boolean {
   const v = major * 1000 + minor;
@@ -311,6 +318,9 @@ export async function probeInterpreter(path: string, paths: StoragePaths, runner
   const version = `${major}.${minor}.${micro}`;
   if (p.impl !== "cpython") return { ok: false, why: "not_cpython", version };
   if (!inRange(major, minor)) return { ok: false, why: "version", version };
+  // The pinned cryptography has no macOS wheel for Intel. Re-check this rule
+  // whenever requirements.lock changes (docs/releasing.md).
+  if (p.platform === "darwin" && p.machine === "x86_64") return { ok: false, why: "intel_mac", version };
   if (p.venv !== true || p.ensurepip !== true) return { ok: false, why: "venv_missing", version };
   return {
     ok: true,
@@ -326,12 +336,37 @@ export async function probeInterpreter(path: string, paths: StoragePaths, runner
 }
 
 async function isExecutableFile(path: string): Promise<boolean> {
+  return (await executableProblem(path)) === null;
+}
+
+/** Why `path` cannot be run, as fixed text without the path, or null if it can. */
+async function executableProblem(path: string): Promise<string | null> {
   try {
-    if (!(await stat(path)).isFile()) return false;
+    if (!(await stat(path)).isFile()) return "it is not a file";
     await access(path, constants.X_OK);
-    return true;
-  } catch {
-    return false;
+    return null;
+  } catch (err) {
+    const code = errnoCode(err);
+    return code === "ENOENT" || code === "ENOTDIR" ? "there is no such file" : "the Homebridge user may not execute it";
+  }
+}
+
+/** The configured interpreter or an error that says what is wrong with it. Never the path itself. */
+async function configuredInterpreter(path: string, paths: StoragePaths, runner: Runner): Promise<InterpreterInfo> {
+  const problem = isAbsolute(path) ? await executableProblem(path) : "it is not an absolute path";
+  if (problem !== null) throw new PythonEnvError("python_path_invalid", problem);
+  const probe = await probeInterpreter(path, paths, runner);
+  if (probe.ok) return probe.info;
+  switch (probe.why) {
+    case "venv_missing":
+    case "intel_mac":
+      throw new PythonEnvError(probe.why);
+    case "no_output":
+      throw new PythonEnvError("python_path_invalid", "it did not run as a Python interpreter");
+    case "not_cpython":
+      throw new PythonEnvError("python_path_invalid", "it is not CPython");
+    case "version":
+      throw new PythonEnvError("python_path_invalid", `it is Python ${probe.version}; CPython 3.11-3.15 is needed`);
   }
 }
 
@@ -348,14 +383,7 @@ export interface DiscoverOptions {
 export async function discoverInterpreter(opts: DiscoverOptions): Promise<InterpreterInfo> {
   const { paths, runner, log } = opts;
   if (opts.pythonPath !== undefined && opts.pythonPath !== "") {
-    const p = opts.pythonPath;
-    if (!isAbsolute(p) || !(await isExecutableFile(p))) throw new PythonEnvError("python_path_invalid");
-    const probe = await probeInterpreter(p, paths, runner);
-    if (!probe.ok) {
-      if (probe.why === "venv_missing") throw new PythonEnvError("venv_missing");
-      throw new PythonEnvError("python_path_invalid", probe.version ? `found ${probe.version}` : undefined);
-    }
-    return probe.info;
+    return configuredInterpreter(opts.pythonPath, paths, runner);
   }
 
   const dirs = [
@@ -365,6 +393,7 @@ export async function discoverInterpreter(opts: DiscoverOptions): Promise<Interp
   const seen = new Set<string>();
   const rejected: string[] = [];
   let sawVenvMissing = false;
+  let sawIntelMac = false;
   for (const name of INTERPRETER_NAMES) {
     for (const dir of dirs) {
       const candidate = join(dir, name);
@@ -380,11 +409,14 @@ export async function discoverInterpreter(opts: DiscoverOptions): Promise<Interp
       const probe = await probeInterpreter(candidate, paths, runner);
       if (probe.ok) return probe.info;
       if (probe.why === "venv_missing") sawVenvMissing = true;
-      rejected.push(`${name} ${probe.version ?? "(no answer)"}${probe.why === "venv_missing" ? " without venv" : ""}`);
+      if (probe.why === "intel_mac") sawIntelMac = true;
+      const note = probe.why === "venv_missing" ? " without venv" : probe.why === "intel_mac" ? " for Intel" : "";
+      rejected.push(`${name} ${probe.version ?? "(no answer)"}${note}`);
     }
   }
   if (rejected.length > 0) log.debug(`Python candidates rejected: ${rejected.join(", ")}`);
   if (sawVenvMissing) throw new PythonEnvError("venv_missing");
+  if (sawIntelMac) throw new PythonEnvError("intel_mac");
   throw new PythonEnvError("no_interpreter", rejected.length ? `found: ${rejected.join(", ")}` : undefined);
 }
 
