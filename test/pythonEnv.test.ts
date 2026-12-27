@@ -1,6 +1,6 @@
-import { chmod, mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   acquireBootstrapLock,
   DEFAULT_LOCK_TIMING,
@@ -113,7 +113,7 @@ function options(extra: Partial<EnsureOptions> = {}): EnsureOptions {
     searchPath: binDir,
     extraSearchDirs: [],
     parentEnv: { PATH: "/should/not/leak", PIP_INDEX_URL: "https://evil.invalid", HTTPS_PROXY: "http://proxy.invalid:3128" },
-    timing: { pollMs: 5, maxWaitMs: 5_000, staleMs: 60_000 },
+    timing: { pollMs: 5, maxWaitMs: 5_000, staleMs: 60_000, heartbeatMs: 10 },
     ...extra,
   };
 }
@@ -457,7 +457,7 @@ describe("ensurePythonEnvironment", () => {
 describe("bootstrap lock", () => {
   let lockPath: string;
   const deps = (extra: Partial<Parameters<typeof acquireBootstrapLock>[1]> = {}) => ({
-    timing: { pollMs: 5, maxWaitMs: 200, staleMs: DEFAULT_LOCK_TIMING.staleMs },
+    timing: { ...DEFAULT_LOCK_TIMING, pollMs: 5, maxWaitMs: 200, heartbeatMs: 10 },
     now: Date.now,
     sleep: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)),
     isAlive: () => true,
@@ -493,5 +493,73 @@ describe("bootstrap lock", () => {
   it("waits on a half-written lock that is still fresh", async () => {
     await writeFile(lockPath, "");
     await expect(acquireBootstrapLock(lockPath, deps())).rejects.toMatchObject({ failure: "bootstrap_lock_timeout" });
+  });
+
+  describe("heartbeat", () => {
+    const HOUR = 60 * 60_000;
+    /** A lock whose holder stopped, while its pid now belongs to a live process. */
+    const abandoned = () => writeFile(lockPath, JSON.stringify({ pid: process.pid, createdAt: Date.now(), token: "old", heartbeat: true }));
+
+    it("a live lock survives past 30 minutes", async () => {
+      const release = await acquireBootstrapLock(lockPath, deps({ now: () => Date.now() - HOUR }));
+      expect(JSON.parse(await readFile(lockPath, "utf8"))).toMatchObject({ heartbeat: true });
+      // About 80 checks, each long after the 30-minute age limit.
+      const waiter = acquireBootstrapLock(lockPath, deps({ timing: { ...deps().timing, maxWaitMs: 400 } }));
+      await expect(waiter).rejects.toMatchObject({ failure: "bootstrap_lock_timeout" });
+      expect(log.at("warn")).toEqual([]);
+      await release();
+    });
+
+    it("a silent lock is broken after 24 checks although its pid is alive", async () => {
+      await abandoned();
+      let sleeps = 0;
+      const release = await acquireBootstrapLock(lockPath, deps({ sleep: async () => void sleeps++ }));
+      expect(sleeps).toBe(24);
+      expect(log.at("warn")).toEqual([expect.stringContaining("no longer building")]);
+      await release();
+    });
+
+    it("a lock from an older version keeps the 30-minute rule", async () => {
+      let now = Date.now();
+      let sleeps = 0;
+      await writeFile(lockPath, JSON.stringify({ pid: process.pid, createdAt: now, token: "old" }));
+      const release = await acquireBootstrapLock(lockPath, deps({
+        now: () => now,
+        sleep: async () => { sleeps++; now += 5_000; },
+        timing: { ...DEFAULT_LOCK_TIMING, maxWaitMs: HOUR },
+      }));
+      expect(sleeps).toBe(361); // the first check past 30 minutes
+      await release();
+    });
+
+    it("a clock jump breaks nothing", async () => {
+      await abandoned();
+      let now = Date.now();
+      let sleeps = 0;
+      const release = await acquireBootstrapLock(lockPath, deps({
+        now: () => now,
+        sleep: async () => { if (++sleeps === 3) now += 10 * HOUR; },
+        timing: { ...DEFAULT_LOCK_TIMING, maxWaitMs: 100 * HOUR },
+      }));
+      expect(sleeps).toBe(24); // the same as without the jump
+      await release();
+    });
+
+    it("release stops the heartbeat and leaves a newer lock alone", async () => {
+      const release = await acquireBootstrapLock(lockPath, deps());
+      const ours = join(scratch.path, "ours");
+      const mtime = async (path: string) => (await stat(path)).mtimeMs;
+      await rename(lockPath, ours);
+      await writeFile(lockPath, "newer");
+      const newer = await mtime(lockPath);
+      const before = await mtime(ours);
+      await vi.waitFor(async () => expect(await mtime(ours)).not.toBe(before));
+      await release();
+      const last = await mtime(ours);
+      await new Promise((r) => setTimeout(r, 60));
+      expect(await mtime(ours)).toBe(last);
+      expect(await mtime(lockPath)).toBe(newer);
+      expect(await readFile(lockPath, "utf8")).toBe("newer");
+    });
   });
 });

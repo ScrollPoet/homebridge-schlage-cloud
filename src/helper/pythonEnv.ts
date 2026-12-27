@@ -22,7 +22,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import {
   access, link, lstat, mkdir, open, readdir, readFile, rename, rm, stat, unlink,
-  realpath as fsRealpath,
+  realpath as fsRealpath, type FileHandle,
 } from "node:fs/promises";
 import { basename, delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { atomicWriteFile, errnoCode } from "../fsutil.js";
@@ -55,8 +55,20 @@ export const TIMEOUTS_MS = {
   hello: 10_000,
 } as const;
 
-export const DEFAULT_LOCK_TIMING = { pollMs: 5_000, maxWaitMs: 30 * 60_000, staleMs: 30 * 60_000 } as const;
-export type LockTiming = { pollMs: number; maxWaitMs: number; staleMs: number };
+export interface LockTiming {
+  /** How often a waiting process checks the lock. */
+  pollMs: number;
+  maxWaitMs: number;
+  /** Age limit for a lock without a heartbeat (written by 0.1.2 or earlier, or half-written). */
+  staleMs: number;
+  /** How often the builder touches the lock file. Must stay well below pollMs × silentChecks. */
+  heartbeatMs: number;
+  /** Checks in a row without a heartbeat before a waiting process breaks the lock. */
+  silentChecks: number;
+}
+export const DEFAULT_LOCK_TIMING: Readonly<LockTiming> = {
+  pollMs: 5_000, maxWaitMs: 30 * 60_000, staleMs: 30 * 60_000, heartbeatMs: 20_000, silentChecks: 24,
+};
 
 /** Retry schedule after a network failure during install: 1, 5, 15, then 60 minutes. */
 export const INSTALL_RETRY_DELAYS_MS = [1, 5, 15, 60].map((m) => m * 60_000);
@@ -504,6 +516,8 @@ interface LockContent {
   pid: number;
   createdAt: number;
   token: string;
+  /** The holder touches the file while it lives. */
+  heartbeat: boolean;
 }
 
 function parseLock(text: string): LockContent | null {
@@ -512,59 +526,69 @@ function parseLock(text: string): LockContent | null {
     if (typeof o !== "object" || o === null) return null;
     const r = o as Record<string, unknown>;
     if (!Number.isSafeInteger(r.pid) || !Number.isSafeInteger(r.createdAt) || typeof r.token !== "string") return null;
-    return { pid: r.pid as number, createdAt: r.createdAt as number, token: r.token };
+    return { pid: r.pid as number, createdAt: r.createdAt as number, token: r.token, heartbeat: r.heartbeat === true };
   } catch {
     return null;
   }
 }
 
 /**
- * Take `bootstrap.lock` (exclusive create). A lock is stale if its pid is
- * dead or it is older than `staleMs`. A stale lock is moved aside with an
- * atomic rename, so only one waiter breaks it; if what was moved is not the
- * lock that was judged stale (it was replaced in between), it is put back
- * with `link`, which never overwrites a newer lock. Returns a release
- * function that removes the lock only if it is still ours.
+ * Take `bootstrap.lock` (exclusive create) and touch it every `heartbeatMs`
+ * until it is released. A lock is stale if
+ *   - its pid is dead; or
+ *   - it has a heartbeat, and `silentChecks` checks in a row saw no new one.
+ *     The pid alone is not enough: after a container restart, the old number
+ *     often belongs to another process. Counting checks instead of reading the
+ *     clock means that a clock jump or a sleeping host breaks nothing; or
+ *   - it has no heartbeat, and it is older than `staleMs`.
+ * A stale lock is moved aside with an atomic rename, so only one waiter breaks
+ * it; if what was moved is not the lock that was judged stale (it was replaced
+ * or touched in between), it is put back with `link`, which never overwrites a
+ * newer lock. Returns a release function that removes the lock only if it is
+ * still ours.
  */
 export async function acquireBootstrapLock(lockPath: string, deps: LockDeps): Promise<() => Promise<void>> {
   const token = randomBytes(8).toString("hex");
   const started = deps.now();
   let announced = false;
+  let seen: { text: string; mtimeMs: number } | null = null;
+  let silent = 0;
   for (;;) {
     try {
       const fh = await open(lockPath, "wx", 0o600);
-      try {
-        await fh.writeFile(JSON.stringify({ pid: process.pid, createdAt: deps.now(), token }));
-        await fh.sync();
-      } finally {
-        await fh.close();
-      }
-      return async () => {
-        const held = parseLock(await readFile(lockPath, "utf8").catch(() => ""));
-        if (held?.token === token) await unlink(lockPath).catch(() => undefined);
-      };
+      return await holdLock(fh, lockPath, token, deps);
     } catch (err) {
       if (errnoCode(err) !== "EEXIST") throw new PythonEnvError(errnoCode(err) === "EACCES" ? "permission" : "storage");
     }
 
     let text: string;
+    let mtimeMs: number;
     try {
+      mtimeMs = (await stat(lockPath)).mtimeMs;
       text = await readFile(lockPath, "utf8");
     } catch (err) {
       if (errnoCode(err) === "ENOENT") continue;
       throw new PythonEnvError("storage");
     }
+    silent = seen !== null && seen.text === text && seen.mtimeMs === mtimeMs ? silent + 1 : 0;
+    seen = { text, mtimeMs };
+
     const held = parseLock(text);
     let stale: boolean;
-    if (held) {
-      stale = !deps.isAlive(held.pid) || deps.now() - held.createdAt > deps.timing.staleMs;
-    } else {
+    if (held === null) {
       // Being written right now, or left half-written by a crash: judge by age.
-      const mtime = await stat(lockPath).then((s) => s.mtimeMs, () => null);
-      stale = mtime !== null && deps.now() - mtime > deps.timing.staleMs;
+      stale = deps.now() - mtimeMs > deps.timing.staleMs;
+    } else if (!deps.isAlive(held.pid)) {
+      stale = true;
+    } else if (held.heartbeat) {
+      stale = silent >= deps.timing.silentChecks;
+    } else {
+      stale = deps.now() - held.createdAt > deps.timing.staleMs;
     }
     if (stale) {
-      await breakStaleLock(lockPath, text, deps.log);
+      await breakStaleLock(lockPath, seen, deps.log);
+      seen = null;
+      silent = 0;
       continue;
     }
     if (deps.now() - started >= deps.timing.maxWaitMs) throw new PythonEnvError("bootstrap_lock_timeout");
@@ -576,20 +600,47 @@ export async function acquireBootstrapLock(lockPath: string, deps: LockDeps): Pr
   }
 }
 
-async function breakStaleLock(lockPath: string, judged: string, log: Logger): Promise<void> {
+/** Write our new lock file, keep it fresh through its open handle, and return its release function. */
+async function holdLock(fh: FileHandle, lockPath: string, token: string, deps: LockDeps): Promise<() => Promise<void>> {
+  const touch = (): Promise<void> => {
+    const at = new Date();
+    return fh.utimes(at, at);
+  };
+  try {
+    // Promise a heartbeat only where the file system allows one.
+    const heartbeat = await touch().then(() => true, () => false);
+    await fh.writeFile(JSON.stringify({ pid: process.pid, createdAt: deps.now(), token, heartbeat }));
+    await fh.sync();
+  } catch (err) {
+    await fh.close().catch(() => undefined);
+    throw err;
+  }
+  // Through the handle, so it can only ever touch our own file, never a newer lock at the same path.
+  const timer = setInterval(() => void touch().catch(() => undefined), deps.timing.heartbeatMs);
+  timer.unref();
+  return async () => {
+    clearInterval(timer);
+    await fh.close().catch(() => undefined);
+    const held = parseLock(await readFile(lockPath, "utf8").catch(() => ""));
+    if (held?.token === token) await unlink(lockPath).catch(() => undefined);
+  };
+}
+
+async function breakStaleLock(lockPath: string, judged: { text: string; mtimeMs: number }, log: Logger): Promise<void> {
   const aside = `${lockPath}.stale-${process.pid}-${randomBytes(4).toString("hex")}`;
   try {
     await rename(lockPath, aside);
   } catch {
     return; // someone else moved it first
   }
-  const moved = await readFile(aside, "utf8").catch(() => null);
-  if (moved !== judged) {
-    // Replaced between our read and our rename: put the newer lock back,
-    // unless an even newer one already exists.
+  const text = await readFile(aside, "utf8").catch(() => null);
+  const mtimeMs = await stat(aside).then((s) => s.mtimeMs, () => null);
+  if (text !== judged.text || mtimeMs !== judged.mtimeMs) {
+    // Replaced or touched between our check and our rename: put that lock
+    // back, unless an even newer one already exists.
     await link(aside, lockPath).catch(() => undefined);
   } else {
-    log.warn("Removed a stale Python-environment build lock left by a process that is no longer running.");
+    log.warn("Removed a stale Python-environment build lock left by a process that is no longer building.");
   }
   await unlink(aside).catch(() => undefined);
 }

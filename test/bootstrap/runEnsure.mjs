@@ -17,7 +17,7 @@ const log = Object.fromEntries(["debug", "info", "warn", "error"].map((level) =>
 try {
   const env = await ensurePythonEnvironment({
     storagePath, pluginDir, pythonPath, log,
-    timing: { pollMs: 1000 },
+    timing: { pollMs: 1000, heartbeatMs: 4000 },
     ...(salt ? { identitySaltForTests: salt } : {}),
   });
   console.log(JSON.stringify({ result: { identity: env.identity, venvDir: env.venvDir, built: env.built, hello: env.hello, interpreter: env.interpreter.name }, logs }));

@@ -43,7 +43,7 @@ Everything the plugin writes lives under `<storage>/schlage-cloud/`, where `<sto
 | `venvs/<identity>/` | A Python virtual environment for the helper. Never moved or renamed after it is built. |
 | `venvs/<identity>/.complete` | Written last, after the environment passed its `hello` check. |
 | `current.json` | Pointer to the environment in use: `{identity, venvPath, python, pyschlage, createdAt}`. Replaced atomically (temporary file, then rename). |
-| `bootstrap.lock` | Held while an environment is being built: `{pid, createdAt}`. |
+| `bootstrap.lock` | Held while an environment is being built: `{pid, createdAt, token, heartbeat}`. The builder updates the file's modification time every 20 seconds. A waiting process removes the lock if the pid is dead, or after 24 checks in a row, 5 seconds apart, without an update. A lock without `heartbeat: true` (from 0.1.2 or earlier) is removed after 30 minutes instead. |
 | `state.json` | Non-secret plugin state, such as login-budget timestamps. |
 | `home/`, `tmp/` | `HOME` and `TMPDIR` for the helper and for pip. |
 
