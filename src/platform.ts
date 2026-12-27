@@ -160,6 +160,7 @@ export class SchlagePlatform implements DynamicPlatformPlugin {
         applySnapshot: (snapshot, generation) => {
           if (this.discovery.applyCommandSnapshot(snapshot, generation)) this.accessories.get(snapshot.deviceId)?.applySnapshot(snapshot);
         },
+        applyRefusal: (deviceId, reason, generation, fetchSeq) => this.discovery.applyCommandRefusal(deviceId, reason, generation, fetchSeq),
         applyList: (result, generation) => this.onList(result, generation),
         onReadFailure: (err) => void this.auth?.readFailed(err),
         changed: () => this.reevaluate(),
@@ -280,6 +281,7 @@ export class SchlagePlatform implements DynamicPlatformPlugin {
       if (helper !== this.helperValue) return;
       this.helperReady = false;
       this.auth?.helperLost();
+      this.commands?.pump(); // a write the helper was still running has ended with it
       this.reevaluate();
     });
     helper.on("unhealthy", () => {

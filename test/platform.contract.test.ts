@@ -242,6 +242,44 @@ describe("platform contract with the real helper (synthetic backend)", () => {
     expect(log.text()).not.toContain(SYNTHETIC_DEVICE_ID);
   });
 
+  it("unlock on: the unlock's reply is lost and it lands 3 s later; a Lock tapped before that is sent and the door ends SECURED (GHSA-7gfh finding 1)", { timeout: 40_000 }, async () => {
+    start({ specs: [{ ...ADVANCING, raw_lock_state: 1, confirm_delay_s: 3 }], lost_replies: 1 }, { disableUnlock: false });
+    await vi.waitFor(() => expect(api.registered).toHaveLength(1), { timeout: 10_000, interval: 50 });
+    const lock = lockOf(api.registered[0]!);
+    const current = lock.getCharacteristic(C.LockCurrentState);
+    const target = lock.getCharacteristic(C.LockTargetState);
+    await vi.waitFor(async () => expect(await read(current)).toEqual({ value: C.LockCurrentState.SECURED }), { timeout: 5_000 });
+
+    expect(await write(target, C.LockTargetState.UNSECURED)).toEqual({ status: hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE });
+    await new Promise((r) => setTimeout(r, 1_000)); // the unlock has not landed: the cloud still reads locked
+    expect(await read(current)).toEqual({ value: C.LockCurrentState.SECURED });
+    expect(await write(target, C.LockTargetState.SECURED)).toEqual({ ok: true });
+    await new Promise((r) => setTimeout(r, 12_000)); // both have landed by now, in the order they were sent
+    expect(await read(current)).toEqual({ value: C.LockCurrentState.SECURED });
+    expect(log.at("info").filter((m) => m.includes("now LOCKED (reported after HomeKit lock request"))).toHaveLength(1);
+
+    await platform!.close();
+    expect((raw.join("").match(/"event":"command_accepted"[^\n]*/g) ?? []).map((l) => l.includes('"locked":true'))).toEqual([true]);
+    expect(log.text()).not.toContain(SYNTHETIC_DEVICE_ID);
+  });
+
+  it("unlock on: the helper's fresh read takes longer than 5 s: the unlock is not sent, and that is logged (GHSA-7gfh, G2)", { timeout: 40_000 }, async () => {
+    start({ specs: [{ ...ADVANCING, raw_lock_state: 1 }], command_read_delay_s: 5.5 }, { disableUnlock: false });
+    await vi.waitFor(() => expect(api.registered).toHaveLength(1), { timeout: 10_000, interval: 50 });
+    const lock = lockOf(api.registered[0]!);
+    const current = lock.getCharacteristic(C.LockCurrentState);
+    await vi.waitFor(async () => expect(await read(current)).toEqual({ value: C.LockCurrentState.SECURED }), { timeout: 5_000 });
+    await write(lock.getCharacteristic(C.LockTargetState), C.LockTargetState.UNSECURED);
+    await vi.waitFor(() => expect(log.text()).toMatch(/: unlock request (not sent|accepted)/), { timeout: 10_000, interval: 50 });
+    expect(log.text()).not.toContain("unlock request accepted");
+    expect(log.at("warn").some((m) => m.includes("unlock request not sent: the fresh check took longer than the 5 s"))).toBe(true);
+    expect(await read(current)).toEqual({ value: C.LockCurrentState.SECURED });
+    await platform!.close();
+    const helperLog = raw.join("");
+    expect(helperLog).not.toContain("command_accepted");
+    expect(helperLog).toMatch(/"event":"command_refused"[^\n]*unlock_expired/);
+  });
+
   it("unlock on: a lock then an unlock 1 s later: one write, and the unlock gets RESOURCE_BUSY", { timeout: 30_000 }, async () => {
     start({ specs: [{ ...ADVANCING, raw_lock_state: 0 }] }, { disableUnlock: false });
     await vi.waitFor(() => expect(api.registered).toHaveLength(1), { timeout: 10_000, interval: 50 });

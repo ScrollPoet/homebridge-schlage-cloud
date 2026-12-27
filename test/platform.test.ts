@@ -14,7 +14,7 @@ import { PythonEnvError, storagePaths, type EnsureOptions, type PythonEnvironmen
 import { accessoryUuidSeed, logId, serialNumber } from "../src/ids.js";
 import { helperLaunchArgs, SchlagePlatform, UNLOCK_FLAG, type PlatformHelper } from "../src/platform.js";
 import { HELLO, SYNTHETIC_DEVICE_ID } from "./support/fixtures.js";
-import { asPlatformAccessory, FakeApi, FakePlatformAccessory, hap, NO_RESPONSE, read, write } from "./support/fakeHomebridge.js";
+import { asPlatformAccessory, events, FakeApi, FakePlatformAccessory, hap, NO_RESPONSE, read, write } from "./support/fakeHomebridge.js";
 import { RecordingLogger } from "./support/logger.js";
 import { makeScratchDir } from "./support/scratch.js";
 import { isoAt, snap } from "./support/snapshots.js";
@@ -181,10 +181,10 @@ afterEach(async () => {
   expect(api.unregistered).toEqual([]);
   // §8.6: a lock request never allows unlock; an unlock request is sent only when configured, and then allows it.
   for (const p of helper.setLockedParams) {
-    if (p.locked) expect(p).toEqual({ deviceId: expect.any(String), locked: true, allowUnlock: false });
+    if (p.locked) expect(p).toEqual({ deviceId: expect.any(String), locked: true, allowUnlock: false, unlockUnresolved: expect.any(Boolean), sendBy: null });
     else {
       expect(unlockConfigured).toBe(true);
-      expect(p).toEqual({ deviceId: expect.any(String), locked: false, allowUnlock: true });
+      expect(p).toEqual({ deviceId: expect.any(String), locked: false, allowUnlock: true, unlockUnresolved: false, sendBy: expect.any(Number) });
     }
   }
 });
@@ -311,7 +311,7 @@ describe("HomeKit lock requests (unlock off by default)", () => {
     const before = helper.calls.length;
     expect(await write(target, C.LockTargetState.SECURED)).toEqual({ ok: true });
     await settle();
-    expect(helper.setLockedParams).toEqual([{ deviceId: ID, locked: true, allowUnlock: false }]);
+    expect(helper.setLockedParams).toEqual([{ deviceId: ID, locked: true, allowUnlock: false, unlockUnresolved: expect.any(Boolean), sendBy: null }]);
     expect(target.value).toBe(C.LockTargetState.SECURED);
     expect(current.value).toBe(C.LockCurrentState.UNSECURED); // a request never sets current
     expect(platform.commands?.pollingPaused).toBe(true);
@@ -394,6 +394,34 @@ describe("availability", () => {
     await settle();
     expect(helper.calls.filter((m) => m === "login")).toHaveLength(2);
     expect(await read(current)).toEqual({ value: C.LockCurrentState.SECURED });
+  });
+
+  it("subscribers get an event for the loss and for the return to the same state; reads in between fail (GHSA-7gfh finding 6)", async () => {
+    const acc = await startedWithOneLock();
+    const current = lockService(acc).getCharacteristic(C.LockCurrentState);
+    const sent = events(current);
+    helper.crash();
+    await settle();
+    expect(sent).toEqual([C.LockCurrentState.UNKNOWN]);
+    expect(await read(current)).toEqual(NO_RESPONSE);
+    helper.start();
+    await settle();
+    expect(sent).toEqual([C.LockCurrentState.UNKNOWN, C.LockCurrentState.SECURED]);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(sent).toHaveLength(2); // unchanged reads send nothing
+  });
+
+  it.each(["disconnected", "missing_from_list"] as const)("a request refused as %s shows No Response at once, before the next poll (GHSA-7gfh finding 5)", async (reason) => {
+    const acc = await startedWithOneLock({ lockState: "unlocked" });
+    const current = lockService(acc).getCharacteristic(C.LockCurrentState);
+    const sent = events(current);
+    helper.setLocked = () => ({ outcome: "refused", reason, fetchSeq: helper.nextSeq() });
+    const reads = helper.calls.filter((m) => m === "list_locks").length;
+    expect(await write(lockService(acc).getCharacteristic(C.LockTargetState), C.LockTargetState.SECURED)).toEqual({ status: hap.HAPStatus.NOT_ALLOWED_IN_CURRENT_STATE });
+    await settle();
+    expect(helper.calls.filter((m) => m === "list_locks")).toHaveLength(reads);
+    expect(await read(current)).toEqual(NO_RESPONSE);
+    expect(sent).toEqual([C.LockCurrentState.UNKNOWN]);
   });
 
   it("goes No Response when reads fail for longer than the fetch-stale window", async () => {
@@ -481,7 +509,7 @@ describe("unlock opt-in (M5b, F1/F2)", () => {
     helper.setLocked = acceptFromList();
     expect(await write(target, C.LockTargetState.UNSECURED)).toEqual({ ok: true });
     await settle();
-    expect(helper.setLockedParams).toEqual([{ deviceId: ID, locked: false, allowUnlock: true }]);
+    expect(helper.setLockedParams).toEqual([{ deviceId: ID, locked: false, allowUnlock: true, unlockUnresolved: false, sendBy: expect.any(Number) }]);
     expect(current.value).toBe(C.LockCurrentState.SECURED); // a request never sets current
     helper.list = lockList({ lockState: "unlocked", lastActionKind: "remote" });
     await vi.advanceTimersByTimeAsync(3_000);
@@ -526,7 +554,7 @@ describe("unlock opt-in (M5b, F1/F2)", () => {
     expect(await write(target, C.LockTargetState.UNSECURED)).toEqual({ status: hap.HAPStatus.RESOURCE_BUSY });
     await settle();
     expect(target.value).toBe(C.LockTargetState.SECURED); // pushed back to the lock request in progress
-    expect(helper.setLockedParams).toEqual([{ deviceId: ID, locked: true, allowUnlock: false }]);
+    expect(helper.setLockedParams).toEqual([{ deviceId: ID, locked: true, allowUnlock: false, unlockUnresolved: expect.any(Boolean), sendBy: null }]);
   });
 
   it("helperLaunchArgs appends the flag only for the boolean true, and never mutates the spec", () => {

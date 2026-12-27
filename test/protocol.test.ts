@@ -46,8 +46,8 @@ function snapshot(overrides: Record<string, unknown> = {}): Record<string, unkno
 describe("encodeRequest", () => {
   it("writes one JSON line and omits empty params", () => {
     expect(encodeRequest(1, "hello", {})).toBe('{"id":1,"method":"hello"}\n');
-    expect(encodeRequest(2, "set_locked", { deviceId: "d", locked: true, allowUnlock: false })).toBe(
-      '{"id":2,"method":"set_locked","params":{"deviceId":"d","locked":true,"allowUnlock":false}}\n',
+    expect(encodeRequest(2, "set_locked", { deviceId: "d", locked: true, allowUnlock: false, unlockUnresolved: false, sendBy: null })).toBe(
+      '{"id":2,"method":"set_locked","params":{"deviceId":"d","locked":true,"allowUnlock":false,"unlockUnresolved":false,"sendBy":null}}\n',
     );
   });
 

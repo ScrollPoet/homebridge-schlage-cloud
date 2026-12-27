@@ -266,6 +266,9 @@ class FakeBackend:
     - ``confirm_delay_s``: the write's effect becomes visible to reads only this
       long after the write returns (default 0).
 
+    ``lost_replies``: the first n writes take effect, but the reply is lost
+    (a read timeout), so the caller cannot know the outcome.
+
     Delays and hangs apply only on the thread they name, so a slow read worker
     can run alongside a fast command worker.
 
@@ -285,6 +288,8 @@ class FakeBackend:
         *,
         accept_login: bool = True,
         read_delay_s: float = 0.0,
+        command_read_delay_s: float = 0.0,
+        lost_replies: int = 0,
         hang_read: bool = False,
         hang_write: bool = False,
         print_on_fetch: bool = False,
@@ -299,6 +304,8 @@ class FakeBackend:
                 raise ValueError("unknown on_write")
         self.accept_login = accept_login
         self.read_delay_s = read_delay_s
+        self.command_read_delay_s = command_read_delay_s
+        self.lost_replies = lost_replies
         self.hang_read = hang_read
         self.hang_write = hang_write
         self.print_on_fetch = print_on_fetch
@@ -342,6 +349,8 @@ class FakeBackend:
             self.never.wait()
         if on_read_worker and self.read_delay_s:
             time.sleep(self.read_delay_s)
+        if not on_read_worker and self.command_read_delay_s:
+            time.sleep(self.command_read_delay_s)
         if self.fetch_error is not None:
             raise self.fetch_error
         now = datetime.now(timezone.utc)
@@ -404,4 +413,7 @@ class FakeBackend:
         # Simulate a write echo that must be ignored.
         lock.is_locked = None  # type: ignore[attr-defined]
         lock.is_jammed = None  # type: ignore[attr-defined]
+        if self.lost_replies > 0:
+            self.lost_replies -= 1
+            raise raise_from(UnknownError("synthetic"), ReadTimeout("synthetic"))
         self._record("write_returned")

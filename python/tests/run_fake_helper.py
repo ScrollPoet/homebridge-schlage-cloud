@@ -36,7 +36,7 @@ from fakes import FakeBackend, ReadTimeout, UnknownError, raise_from  # noqa: E4
 from schlage_helper import policy  # noqa: E402
 from schlage_helper.__main__ import main, parse_args  # noqa: E402
 
-BACKEND_OPTIONS = {"specs", "accept_login", "read_delay_s", "hang_read", "hang_write",
+BACKEND_OPTIONS = {"specs", "accept_login", "read_delay_s", "command_read_delay_s", "lost_replies", "hang_read", "hang_write",
                    "print_on_fetch", "try_network"}
 
 WRITE_ERRORS = {

@@ -30,8 +30,11 @@ VALID = [
     ({"id": 2, "method": "login", "params": {"username": "u@example.invalid", "password": PLANTED_PASSWORD}},
      {"username": "u@example.invalid", "password": PLANTED_PASSWORD}),
     ({"id": 3, "method": "list_locks", "params": {}}, {}),
-    ({"id": 4, "method": "set_locked", "params": {"deviceId": "d1", "locked": True, "allowUnlock": False}},
-     {"deviceId": "d1", "locked": True, "allowUnlock": False}),
+    ({"id": 4, "method": "set_locked", "params": {"deviceId": "d1", "locked": True, "allowUnlock": False, "unlockUnresolved": False, "sendBy": None}},
+     {"deviceId": "d1", "locked": True, "allowUnlock": False, "unlockUnresolved": False, "sendBy": None}),
+    ({"id": 5, "method": "set_locked", "params": {"deviceId": "d1", "locked": False, "allowUnlock": True,
+                                                  "unlockUnresolved": False, "sendBy": 1}},
+     {"deviceId": "d1", "locked": False, "allowUnlock": True, "unlockUnresolved": False, "sendBy": 1}),
     ({"id": 0, "method": "shutdown"}, {}),
 ]
 
@@ -77,11 +80,19 @@ BAD = [
     (line({"id": 7, "method": "login", "params": {"username": "u"}}), "bad_params", 7),
     (line({"id": 7, "method": "login", "params": {"username": "", "password": "p"}}), "bad_params", 7),
     (line({"id": 7, "method": "login", "params": {"username": "u", "password": 5}}), "bad_params", 7),
-    (line({"id": 7, "method": "set_locked", "params": {"deviceId": "d", "locked": "true", "allowUnlock": False}}),
+    (line({"id": 7, "method": "set_locked", "params": {"deviceId": "d", "locked": "true", "allowUnlock": False, "unlockUnresolved": False, "sendBy": None}}),
      "bad_params", 7),
-    (line({"id": 7, "method": "set_locked", "params": {"deviceId": "d", "locked": True, "allowUnlock": 1}}),
+    (line({"id": 7, "method": "set_locked", "params": {"deviceId": "d", "locked": True, "allowUnlock": 1, "unlockUnresolved": False, "sendBy": None}}),
      "bad_params", 7),
     (line({"id": 7, "method": "set_locked", "params": {"deviceId": "d", "locked": True}}), "bad_params", 7),
+    (line({"id": 7, "method": "set_locked", "params": {"deviceId": "d", "locked": True, "allowUnlock": False}}),
+     "bad_params", 7),
+    (line({"id": 7, "method": "set_locked", "params": {"deviceId": "d", "locked": True, "allowUnlock": False,
+                                                       "unlockUnresolved": 1, "sendBy": None}}), "bad_params", 7),
+    (line({"id": 7, "method": "set_locked", "params": {"deviceId": "d", "locked": False, "allowUnlock": True,
+                                                       "unlockUnresolved": False, "sendBy": 1.5}}), "bad_params", 7),
+    (line({"id": 7, "method": "set_locked", "params": {"deviceId": "d", "locked": False, "allowUnlock": True,
+                                                       "unlockUnresolved": False, "sendBy": True}}), "bad_params", 7),
 ]
 
 

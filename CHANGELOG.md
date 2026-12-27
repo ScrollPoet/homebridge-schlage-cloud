@@ -4,6 +4,25 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-27
+
+### Security
+
+- Fixes GHSA-7gfh-3rwf-7hff (medium severity): with unlock turned on, a request to lock the door could go unsent after a delayed unlock and leave the door unlocked, and HomeKit could for a time show a lock state that was out of date. Versions 0.1.0 and 0.1.1 are affected. Unlock is off by default, and an unlock was never sent while it was off. Reported by [JamesFromFL](https://github.com/JamesFromFL).
+
+### Changed
+
+- A lock request made while an earlier unlock is unconfirmed is now sent even if the lock still reads as locked. If the lock reports a jam at that point, nothing is sent, the lock shows Unknown and the log says to check the door.
+- An unlock is now sent within 5 seconds of the request or not at all, including the time the check just before sending takes.
+- The lock shows Unknown, not the requested state, until the lock itself has been in contact after a request; and it stays Unknown while a request with an unknown outcome is still running.
+
+### Fixed
+
+- An older reply from the Schlage cloud can no longer replace a newer one.
+- When the check before a request finds the lock offline or missing, HomeKit shows No Response at once instead of at the next poll.
+- HomeKit now gets an update when a lock becomes unavailable and when it returns to the same state.
+- The log warning about an unlock that arrives late is no longer missed in some cases.
+
 ## [0.1.1] - 2026-12-27
 
 ### Added

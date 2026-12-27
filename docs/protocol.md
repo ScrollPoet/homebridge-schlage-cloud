@@ -43,14 +43,17 @@ Tests drive the runtime with a synthetic backend. Separate tests check error cla
 | `hello` | none | main | `{protocol, helperVersion, python, backend, pyschlage, loginCount, unlockEnabled}` |
 | `login` | `username` (non-empty string), `password` (non-empty string) | read | `{}` on success |
 | `list_locks` | none | read | `{locks: [snapshot…], skipped: n, fetchSeq}` |
-| `set_locked` | `deviceId` (string), `locked` (bool), `allowUnlock` (bool) | command | `{outcome, reason?, snapshot?, preConnectivityUpdatedAt?, preSnapshot?, fetchSeq}` |
+| `set_locked` | `deviceId` (string), `locked` (bool), `allowUnlock` (bool), `unlockUnresolved` (bool), `sendBy` (integer or `null`) | command | `{outcome, reason?, snapshot?, preConnectivityUpdatedAt?, preSnapshot?, fetchSeq}` |
 | `shutdown` | none | main | `{}`, then the helper exits |
 
 - **`hello`:** `backend` is `"available"` or `"unavailable"` (pyschlage not importable). `pyschlage` is the installed version or `null`. `loginCount` counts the password logins this helper process has made. `python` is the interpreter version. `unlockEnabled` is `true` only when the helper was started with `--unlock-enabled`; the plugin compares it with its own setting and refuses unlock until it restarts if they differ. The helper supports CPython 3.11 through 3.15. On 3.15 the `frozenlist` dependency installs as its pure-Python wheel, because no compiled 3.15 wheel is published.
 - **`login`:** its params are never logged or echoed by either side, not even their names. A `Request` object's `repr` shows only `id` and `method`.
+- **`set_locked` params:**
+  - `unlockUnresolved`: used only for a lock request. `true` means that an earlier unlock of this lock ended without confirmation, so it may still take effect after the fresh read. The helper then writes the lock request even if the read already shows `locked`, and refuses it (`jammed`) if the read shows a jam.
+  - `sendBy`: used only for an unlock request. The latest time the unlock may be sent, in milliseconds since the epoch, on the clock both processes share: 5 s after the HomeKit request. The helper checks it after its fresh read, right before the write, and refuses a late unlock (`unlock_expired`). A missing deadline, or one more than 5 s ahead, counts as late. Lock requests send `null`.
 - **`set_locked`:** `outcome` is one of:
   - `"refused"`, with `reason` from the refusal table below. No write was sent.
-  - `"already"`: the fresh read already shows the target state, so no write was sent. The result carries that `snapshot`.
+  - `"already"`: the fresh read already shows the target state, so no write was sent. The result carries that `snapshot`. Never the answer to a lock request with `unlockUnresolved: true`.
   - `"accepted"`: the write returned. The result is exactly `{outcome, preConnectivityUpdatedAt, preSnapshot, fetchSeq}`: the command clock (`connectivityUpdatedAt`) of the snapshot read just before the write, and that snapshot. `preConnectivityUpdatedAt` is never `null` (the pre-write check refuses a lock without it) and always equals `preSnapshot.connectivityUpdatedAt`.
 
   `fetchSeq` is the sequence number of the command worker's own fresh read. The reply from the write itself is discarded and never treated as confirmation; pyschlage writes it back into the lock object, which the helper throws away. Node confirms only from later fresh reads: a read sent after the `accepted` reply that shows the target state **and** a `connectivityUpdatedAt` later than `preConnectivityUpdatedAt`. There is no retry.
@@ -78,7 +81,7 @@ Every request line gets exactly one response line until `shutdown`. The `shutdow
 
 **One request per worker.** Node must not send a worker new work until that worker's previous response has arrived. If it does, the helper answers at once with `protocol`/`worker_busy` and does not queue the request. A worker is free again before its response line is written.
 
-**`fetchSeq`.** One counter shared by both workers. It increases by one each time a cloud read returns, so every read gets a distinct number, in the order the reads returned. All snapshots from one read carry the same `fetchSeq` and `fetchedAt`. Node applies a snapshot only if its `fetchSeq` is higher than the last one it applied for that lock.
+**`fetchSeq`.** One counter shared by both workers. It increases by one each time a cloud read starts, so every read gets a distinct number, in the order the reads were sent; a slow read cannot outrank one that was sent after it. All snapshots from one read carry the same `fetchSeq` and `fetchedAt`. Node applies a snapshot only if its `fetchSeq` is higher than the last one it applied for that lock. The same rule covers a list that no longer contains the lock, and a refusal that found it missing or disconnected.
 
 **No lock state between requests.** Lock objects from a read are turned into snapshots and dropped. The command worker writes through the object from its own fresh read, then drops it, along with anything the write reported back.
 
@@ -237,6 +240,13 @@ The command worker runs these checks in this order on a snapshot from a fresh re
 | 8 | `no_contact_time` | `connectivityUpdatedAt` is `null`: there is no command clock to confirm against |
 | 9 | `contact_threshold_uncalibrated` | the snapshot's `contactStaleAfterS` is not a positive integer (defensive; the mapper always sets one) |
 | 10 | `contact_stale` | `connectivityUpdatedAt` older than the threshold, or more than 120 s in the future (clock skew) |
+
+Two more reasons are decided after these checks, on the same fresh read:
+
+| Reason | Refused when |
+| --- | --- |
+| `jammed` | a lock request with `unlockUnresolved: true`, and the lock reports a jam. Any other lock request is still sent to a jammed lock. |
+| `unlock_expired` | an unlock request whose `sendBy` has passed. This is the last check before the write. |
 
 ## Log identifiers
 

@@ -22,12 +22,13 @@ from .errors import ErrorInfo, protocol_error
 MAX_LINE_BYTES = 64 * 1024
 MAX_ID_LENGTH = 64
 
-# Method name -> {param name: required Python type}. All params are required.
-METHOD_PARAMS: dict[str, dict[str, type]] = {
+# Method name -> {param name: accepted Python types}. All params are required.
+METHOD_PARAMS: dict[str, dict[str, type | tuple[type, ...]]] = {
     "hello": {},
     "login": {"username": str, "password": str},
     "list_locks": {},
-    "set_locked": {"deviceId": str, "locked": bool, "allowUnlock": bool},
+    "set_locked": {"deviceId": str, "locked": bool, "allowUnlock": bool,
+                   "unlockUnresolved": bool, "sendBy": (int, type(None))},
     "shutdown": {},
 }
 METHODS = tuple(METHOD_PARAMS)
@@ -107,7 +108,7 @@ def parse_request(line: bytes | str) -> Request:
         raise ProtocolError("bad_params", request_id)
     for name, expected in spec.items():
         value = params[name]
-        if type(value) is not expected:
+        if type(value) not in (expected if isinstance(expected, tuple) else (expected,)):
             raise ProtocolError("bad_params", request_id)
         if expected is str and not value:
             raise ProtocolError("bad_params", request_id)

@@ -14,6 +14,7 @@ function view(over: Partial<LockView> & { s?: Parameters<typeof snap>[0] } = {})
     appliedAt: NOW - 10_000,
     presence: "present",
     lastKnownTarget: "secured",
+    requestedAfter: {},
     command: null,
     ...rest,
   };
@@ -130,7 +131,7 @@ describe("helpers", () => {
     expect(nextBoundary(v2, G, NOW)).toBe(NOW + 20_001);
     const future = view({ appliedAt: NOW, s: { lastContactAt: isoAt(NOW + CONTACT_SKEW_MS + 5_000) } });
     expect(nextBoundary(future, G, NOW)).toBe(NOW + 5_000);
-    expect(nextBoundary({ snapshot: null, appliedAt: null, presence: "present", lastKnownTarget: null, command: null }, G, NOW)).toBeNull();
+    expect(nextBoundary({ snapshot: null, appliedAt: null, presence: "present", lastKnownTarget: null, requestedAfter: {}, command: null }, G, NOW)).toBeNull();
   });
 });
 
@@ -193,5 +194,23 @@ describe("the command clock (connectivityUpdatedAt, E1)", () => {
     expect(commandClockFresh(at(NOW + CONTACT_SKEW_MS), NOW)).toBe(true);
     expect(commandClockFresh(at(NOW + CONTACT_SKEW_MS + 1), NOW)).toBe(false);
     expect(commandClockAt(at(NOW - 5))).toBe(NOW - 5);
+  });
+});
+
+describe("a requested state needs a contact newer than the request (G3)", () => {
+  const at = NOW - 60_000;
+  const requested = (state: "locked" | "unlocked", stamp: number | null, after: number) => view({
+    s: { lockState: state, lastContactAt: isoAt(at), connectivityUpdatedAt: stamp === null ? null : isoAt(stamp) },
+    lastKnownTarget: "unsecured", requestedAfter: { secured: after },
+  });
+
+  it("no newer contact: UNKNOWN, with the last known target", () => {
+    expect(evaluate(requested("locked", at, at), G, NOW)).toMatchObject({ uncertain: "awaiting_contact", current: "unknown", target: "unsecured" });
+    expect(evaluate(requested("locked", null, at), G, NOW).current).toBe("unknown");
+  });
+
+  it("a newer contact shows it, and the other state is never held back", () => {
+    expect(evaluate(requested("locked", at, at - 1), G, NOW)).toMatchObject({ uncertain: null, current: "secured" });
+    expect(evaluate(requested("unlocked", at, at), G, NOW)).toMatchObject({ uncertain: null, current: "unsecured" });
   });
 });

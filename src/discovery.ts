@@ -27,11 +27,11 @@
  */
 import { supportNotice } from "./commandSupport.js";
 import type { FetchOrder } from "./helper/fetchOrder.js";
-import type { ActionKind, ListLocksResult, LockSnapshot } from "./helper/protocol.js";
+import type { ActionKind, ListLocksResult, LockSnapshot, RefusalReason } from "./helper/protocol.js";
 import { logId } from "./ids.js";
 import type { Logger } from "./logger.js";
 import type { Redactor } from "./redact.js";
-import { reportedTarget, type LockView } from "./stateMapping.js";
+import { awaitingContact, reportedTarget, type LockView } from "./stateMapping.js";
 
 export const MISSING_WARN_MS = 24 * 60 * 60_000;
 /** lastSeenAt is written back to the accessory cache at most this often. */
@@ -174,6 +174,7 @@ export class Discovery {
       listed.add(s.deviceId);
 
       if (homeKitMode) {
+        if (!this.opts.fetchOrder().accept(generation, s.deviceId, s.fetchSeq)) continue;
         if (rec.presence !== "homekit_mode") {
           rec.presence = "homekit_mode";
           log.warn(`${id} switched to native HomeKit mode; it shows No Response here. The accessory is kept.`);
@@ -195,10 +196,8 @@ export class Discovery {
 
     for (const rec of this.records.values()) {
       if (listed.has(rec.deviceId)) continue;
-      if (rec.presence === "present") {
-        rec.presence = "missing";
-        log.warn(`${rec.logId} is missing from the Schlage cloud's lock list; it shows No Response. The accessory is kept.`);
-      }
+      if (!this.opts.fetchOrder().accept(generation, rec.deviceId, result.fetchSeq)) continue;
+      this.markMissing(rec);
     }
     this.warnLongMissing(now);
     return out;
@@ -214,6 +213,24 @@ export class Discovery {
     if (rec === undefined) return false;
     if (HOMEKIT_MODES.has(s.operatingMode) && !this.opts.includeHomeKitModeLocks) return false;
     return this.applyFresh(rec, s, generation, this.now());
+  }
+
+  /**
+   * A `set_locked` refusal is a fresh read too. If it found the lock missing
+   * or disconnected, stop showing the older state at once (No Response).
+   */
+  applyCommandRefusal(deviceId: string, reason: RefusalReason, generation: number, fetchSeq: number): void {
+    const rec = this.records.get(deviceId);
+    if (rec === undefined || (reason !== "missing_from_list" && reason !== "disconnected")) return;
+    if (!this.opts.fetchOrder().accept(generation, deviceId, fetchSeq)) return;
+    if (reason === "missing_from_list") this.markMissing(rec);
+    else if (rec.snapshot !== null) rec.snapshot = { ...rec.snapshot, connected: false };
+  }
+
+  private markMissing(rec: LockRecord): void {
+    if (rec.presence !== "present") return;
+    rec.presence = "missing";
+    this.opts.log.warn(`${rec.logId} is missing from the Schlage cloud's lock list; it shows No Response. The accessory is kept.`);
   }
 
   /** Say once per start, and again if the type or its policy changes, that a lock gets no commands. */
@@ -243,7 +260,7 @@ export class Discovery {
     rec.cloudName = s.name;
     rec.snapshot = s;
     rec.appliedAt = now;
-    rec.lastKnownTarget = reportedTarget(s) ?? rec.lastKnownTarget;
+    if (!awaitingContact(rec, s)) rec.lastKnownTarget = reportedTarget(s) ?? rec.lastKnownTarget;
     return true;
   }
 
@@ -277,6 +294,7 @@ function newRecord(context: LockContext): LockRecord {
     appliedAt: null,
     presence: "present",
     lastKnownTarget: null,
+    requestedAfter: {},
     missingWarnedAt: null,
     persistedSeenAt: null,
     cloudName: null,

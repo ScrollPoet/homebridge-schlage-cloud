@@ -10,8 +10,9 @@ Threads:
   send a worker new work before its previous response; if it does, the
   helper answers ``protocol``/``worker_busy`` instead of queueing.
 
-Every cloud read increments ``fetchSeq`` at the moment it returns. Snapshots
-carry that number so Node can drop responses that arrive out of order.
+Every cloud read takes the next ``fetchSeq`` at the moment it starts. Snapshots
+carry that number so Node can drop a read that started before the last one it
+applied, even if that read returned later (D11).
 
 No pyschlage Lock object outlives the request that fetched it. The command
 worker validates a lock on its own fresh read, writes, and discards the
@@ -21,7 +22,12 @@ The ``accepted`` result carries only the pre-write snapshot.
 Unlock (M5b) needs two things here: the process was started with
 ``--unlock-enabled`` (``unlock_enabled``, reported in ``hello``) and the
 request says ``allowUnlock: true``. The policy checks both; the backend
-checks its own copy of the spawn flag and the request bit again.
+checks its own copy of the spawn flag and the request bit again. An unlock is
+also refused if its ``sendBy`` has passed when the write would start (G2).
+
+A lock request with ``unlockUnresolved: true`` (G1) is written even if the
+fresh read already shows locked, because an earlier unlock may still land. It
+is refused if the fresh read shows a jam.
 """
 
 from __future__ import annotations
@@ -39,7 +45,7 @@ from . import __version__
 from .backend import Backend, CommandsDisabledError, UnlockDisabledError
 from .errors import ErrorInfo, Kind, Phase, classify, protocol_error
 from .mapping import build_snapshot, build_snapshots
-from .policy import RefusalReason, command_refusal
+from .policy import RefusalReason, command_refusal, unlock_expired
 from .protocol import (
     MAX_LINE_BYTES,
     OUTCOME_ACCEPTED,
@@ -226,11 +232,12 @@ class Service:
         return self._fail(req, ErrorInfo(Kind.BACKEND_UNAVAILABLE), **extra)
 
     def _fetch(self) -> tuple[list[object], int, str]:
-        locks = self._backend.fetch_locks()
+        # Numbered at the start: a slow read must not outrank one sent after it.
         with self._seq_mu:
             self._seq += 1
             seq = self._seq
-            fetched_at = iso(self._clock())
+        locks = self._backend.fetch_locks()
+        fetched_at = iso(self._clock())
         for lock in locks:
             self._redactor.add_secret(getattr(lock, "device_id", None))
         return locks, seq, fetched_at
@@ -263,6 +270,8 @@ class Service:
         device_id = req.params["deviceId"]
         locked = req.params["locked"]
         allow_unlock = req.params["allowUnlock"]
+        # G1: an earlier unlock may still land, so "already locked" proves nothing.
+        unresolved = locked and req.params["unlockUnresolved"]
         if (unavailable := self._unavailable(req, writeAttempted=False)) is not None:
             return unavailable
         try:
@@ -277,11 +286,18 @@ class Service:
             return self._fail(req, classify(exc, Phase.COMMAND), writeAttempted=False)
 
         lid = log_id(device_id)
+        if reason is None and unresolved and snapshot["lockState"] == "jammed":
+            reason = RefusalReason.JAMMED
         if reason is not None:
             self.log("info", "command_refused", lock=lid, locked=locked, reason=reason.value)
             return encode_ok(req.id, {"outcome": OUTCOME_REFUSED, "reason": reason.value, "fetchSeq": seq})
-        if snapshot["lockState"] == ("locked" if locked else "unlocked"):
+        if snapshot["lockState"] == ("locked" if locked else "unlocked") and not unresolved:
             return encode_ok(req.id, {"outcome": OUTCOME_ALREADY, "snapshot": snapshot, "fetchSeq": seq})
+        # G2: last, so the time the fresh read took counts.
+        if not locked and unlock_expired(req.params["sendBy"], self._clock()):
+            self.log("warn", "command_refused", lock=lid, locked=locked, reason=RefusalReason.UNLOCK_EXPIRED.value)
+            return encode_ok(req.id, {"outcome": OUTCOME_REFUSED, "reason": RefusalReason.UNLOCK_EXPIRED.value,
+                                      "fetchSeq": seq})
 
         try:
             self._backend.write_locked(target, locked, allow_unlock=allow_unlock)

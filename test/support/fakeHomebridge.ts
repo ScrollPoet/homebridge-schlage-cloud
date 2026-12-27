@@ -84,4 +84,13 @@ export async function write(c: Characteristic, value: CharacteristicValue): Prom
   }
 }
 
+/** The values HAP-NodeJS would send to subscribed controllers: changed values and explicit events (`Accessory` drops the rest). */
+export function events(c: Characteristic): unknown[] {
+  const sent: unknown[] = [];
+  c.on("change", (e) => {
+    if (e.reason === "event" || e.oldValue !== e.newValue) sent.push(e.newValue);
+  });
+  return sent;
+}
+
 export const NO_RESPONSE = { status: hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE };

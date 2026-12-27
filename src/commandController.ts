@@ -1,6 +1,6 @@
 /**
  * HomeKit lock and unlock commands (M5a lock; M5b unlock behind an opt-in;
- * design reports §4–§8, decisions E1–E8 and F1–F12).
+ * design reports §4–§8, decisions E1–E8, F1–F12 and G1–G3).
  *
  * One controller for the platform. It owns every command and every
  * confirmation read. Nothing about a command is persisted, so a restart can
@@ -18,11 +18,16 @@
  *      not just timed out). Send windows (§5.4):
  *        lock          30 s from the tap (E4)
  *        unlock        only within the 5 s HomeKit hold (F3); otherwise
- *                      RESOURCE_BUSY and nothing is ever sent
- *        pending lock  30 s from when the unlock ahead of it finished (F4)
- *   3. `set_locked {locked, allowUnlock}`. `allowUnlock` is true only for an
- *      unlock with unlock enabled. The helper re-reads, re-checks and writes
- *      once; the PUT reply never reaches Node.
+ *                      RESOURCE_BUSY and nothing is ever sent. The helper
+ *                      gets the same deadline (`sendBy`) and checks it after
+ *                      its fresh read, right before the write (G2)
+ *        pending lock  30 s from when the unlock ahead of it finished (F4).
+ *                      If the helper is still running that unlock's write,
+ *                      from when the write settles, or after SETTLE_WAIT_MS (G1)
+ *   3. `set_locked {locked, allowUnlock, unlockUnresolved, sendBy}`.
+ *      `allowUnlock` is true only for an unlock with unlock enabled. The
+ *      helper re-reads, re-checks and writes once; the PUT reply never
+ *      reaches Node.
  *   4. HomeKit hold: `handleSet` settles at the first outcome, or after
  *      HOLD_MS; later outcomes only change characteristics.
  *   5. Confirmation (E3): polling is paused from the send until the command
@@ -36,7 +41,8 @@
  *   6. Errors: before the write → target reset; after a write that may have
  *      landed (or a soft timeout, a helper exit, an unreadable reply) → the
  *      lock shows UNKNOWN until the first read sent after that outcome, even
- *      if a new command starts meanwhile (F9a).
+ *      if a new command starts meanwhile (F9a). After a soft timeout the
+ *      outcome is not in until the helper's write really settles.
  *
  * Queue table, per lock (§5.3):
  *
@@ -50,7 +56,7 @@
  * | unlock, writing or confirming     | unlock      | join                                     |
  * | unlock + pending lock             | lock        | join the pending lock                    |
  * | unlock + pending lock             | unlock      | BUSY                                     |
- * | unknown outcome, not yet cleared  | lock        | new command (E6); current stays UNKNOWN  |
+ * | unknown outcome, not yet cleared  | lock        | new command (E6, G1); current stays UNKNOWN |
  * | unknown outcome, not yet cleared  | unlock      | BUSY until a fresh read (F6)             |
  *
  * A pending lock is promoted when the unlock ahead of it finishes, whatever
@@ -58,10 +64,18 @@
  * check, one write, its own confirmation. It is the user's separate request,
  * not a retry.
  *
+ * G1 (2026-12-27, changes E5 and E6): an unlock is unresolved from when it
+ * ends without confirmation (timeout or unknown) until it is seen to land, at
+ * most LATE_WATCH_MS. A lock request sent meanwhile carries
+ * `unlockUnresolved`: the helper writes it even if its fresh read still shows
+ * locked, because the unlock may land after that read. If that read shows
+ * JAMMED, nothing is sent and the lock shows UNKNOWN until the next read.
+ *
  * Late-change watch (F9): for 10 minutes after a command ends without
- * confirmation (timeout or unknown), a poll that shows the lock reaching that
+ * confirmation (timeout or unknown), a read that shows the lock reaching that
  * command's target with an advanced stamp and a `remote`/`unknown` action is
- * logged as possibly that request arriving late (a warning for unlock).
+ * logged as possibly that request arriving late (a warning for unlock). A
+ * change by hand ends the watch; a check-in without a change does not.
  *
  * Unlock is refused here first unless `unlockEnabled` (layer 1), and
  * `allowUnlock` on the wire is computed from it (layer 2). The helper's
@@ -72,10 +86,10 @@ import type { EventEmitter } from "node:events";
 import { describe } from "./auth.js";
 import { typeRefusal } from "./commandSupport.js";
 import { actionText, type LockRecord } from "./discovery.js";
-import type { RpcFailure, RpcResult } from "./helper/helperClient.js";
-import type { ActionKind, ListLocksResult, LockSnapshot, SetLockedResult } from "./helper/protocol.js";
+import { DEADLINES_MS, type RpcFailure, type RpcResult } from "./helper/helperClient.js";
+import type { ActionKind, ListLocksResult, LockSnapshot, RefusalReason, SetLockedParams, SetLockedResult } from "./helper/protocol.js";
 import type { Logger } from "./logger.js";
-import { commandClockAt, commandClockFresh, type Evaluation, type TargetState } from "./stateMapping.js";
+import { awaitingContact, commandClockAt, commandClockFresh, type Evaluation, type TargetState } from "./stateMapping.js";
 
 /** D11: HomeKit waits at most this long for `onSet`. Also the unlock send window (F3). */
 export const HOLD_MS = 5_000;
@@ -89,6 +103,8 @@ export const CONFIRM_SCHEDULE_MS: readonly number[] = [3_000, 6_000, 10_000, 15_
 export const UNLOCK_REFUSED_LOG_MS = 10 * 60_000;
 /** F9: how long after an unconfirmed command a matching change is reported as possibly late. */
 export const LATE_WATCH_MS = 10 * 60_000;
+/** G1: the longest a lock waits for a timed-out unlock write: by then the client has restarted the helper. */
+export const SETTLE_WAIT_MS = DEADLINES_MS.set_locked.hard - DEADLINES_MS.set_locked.soft;
 
 /** Why `handleSet` failed, as a HAP status for the accessory to throw. */
 export type CommandStatus = "not_allowed" | "communication" | "invalid" | "busy";
@@ -103,7 +119,7 @@ export class CommandError extends Error {
 export interface CommandHelper extends EventEmitter {
   readonly generation: number;
   isWorkerBusy(worker: "read" | "command"): boolean;
-  request(method: "set_locked", params: { deviceId: string; locked: boolean; allowUnlock: boolean }): Promise<RpcResult<"set_locked">>;
+  request(method: "set_locked", params: SetLockedParams): Promise<RpcResult<"set_locked">>;
   request(method: "list_locks", params: Record<string, never>): Promise<RpcResult<"list_locks">>;
 }
 
@@ -128,6 +144,8 @@ export interface CommandControllerOptions {
   evaluate: (rec: LockRecord) => Evaluation;
   /** Apply a `set_locked` snapshot (already / pre-write) through FetchOrder. */
   applySnapshot: (s: LockSnapshot, generation: number) => void;
+  /** A `set_locked` refusal: its fresh read may have found the lock missing or disconnected. */
+  applyRefusal: (deviceId: string, reason: RefusalReason, generation: number, fetchSeq: number) => void;
   /** Apply a confirmation read like a poll result (registry, accessories). */
   applyList: (result: ListLocksResult, generation: number) => void;
   /** A failed confirmation read: auth decides whether it is its business. */
@@ -162,7 +180,9 @@ interface Command {
   phase: Phase;
   readonly hold: Hold;
   timers: NodeJS.Timeout[];
-  /** Promoted from pending: its send window started when the unlock ahead finished (F4). */
+  /** A lock's send window (E4, F4), or the wait before it opens (G1). */
+  window: NodeJS.Timeout | null;
+  /** Its send window starts when the unlock ahead of it finishes (F4, G1), not at the tap. */
   promoted: boolean;
   generation: number | null;
   /** The read ticket taken when `set_locked` was sent (its pre-write read is a fresh read). */
@@ -175,7 +195,7 @@ interface Command {
   replyTicket: number | null;
   slots: number[];
   /** The latest counted read of this lock, for the timeout line. */
-  lastSeen: { state: LockSnapshot["lockState"]; advanced: boolean } | null;
+  lastSeen: { state: LockSnapshot["lockState"]; advanced: boolean; connected: boolean } | null;
 }
 
 interface Unknown {
@@ -218,6 +238,10 @@ export class CommandController {
   private readonly unknown = new Map<string, Unknown>();
   private readonly late = new Map<string, LateWatch>();
   private readonly unlockLoggedAt = new Map<string, number>();
+  /** G1: when each unlock that may still land ended, per lock. */
+  private readonly unresolvedUnlocks = new Map<string, number>();
+  /** A timed-out write the helper is still running. One command worker, so at most one. */
+  private straggler: { deviceId: string; verb: Verb; generation: number } | null = null;
   private writing: Command | null = null;
   private readTimer: NodeJS.Timeout | null = null;
   private readInFlight: { ticket: number } | null = null;
@@ -342,7 +366,7 @@ export class CommandController {
     if (target === "secured") {
       this.opts.log.info(`${rec.logId}: HomeKit asked to lock.`);
       cmd.timers.push(setTimeout(() => cmd.hold.resolve(), HOLD_MS));
-      cmd.timers.push(setTimeout(() => this.expire(cmd), COMMAND_TIMEOUT_MS));
+      this.openWindow(cmd);
     } else {
       this.opts.log.info(`${rec.logId}: HomeKit asked to unlock.`);
       // F3: one timer decides both the hold and the send window, so there is no race between them.
@@ -368,12 +392,55 @@ export class CommandController {
 
   /** Send the next queued command if the command worker is free. Safe to call any time. */
   pump(): void {
-    if (this.stopped || this.writing !== null) return;
+    if (this.stopped) return;
+    const settled = this.settleStraggler();
+    this.sendNext();
+    if (settled && !this.pollingPaused) this.opts.resumePolling(true);
+  }
+
+  private sendNext(): void {
+    if (this.writing !== null) return;
     const helper = this.opts.helper();
     if (helper === null || !this.opts.canCommand() || helper.isWorkerBusy("command")) return;
     const cmd = this.queue.shift();
     if (cmd === undefined) return;
+    if (cmd.target === "unsecured" && this.now() >= sendBy(cmd)) {
+      // The hold timer is overdue (the process stalled): the deadline still holds.
+      this.unlockHoldEnds(cmd);
+      return;
+    }
     void this.send(cmd, helper);
+  }
+
+  /**
+   * True once, when a timed-out write has really ended (its reply arrived, or
+   * the helper exited). Only reads sent from now on can show its outcome, and
+   * a lock waiting for it gets its send window.
+   */
+  private settleStraggler(): boolean {
+    const w = this.straggler;
+    if (w === null) return false;
+    const helper = this.opts.helper();
+    if (helper !== null && helper.generation === w.generation && helper.isWorkerBusy("command")) return false;
+    this.straggler = null;
+    const u = this.unknown.get(w.deviceId);
+    if (u !== undefined) u.ticket = this.tickets;
+    const cmd = this.active.get(w.deviceId);
+    if (cmd !== undefined && cmd.phase === "queued" && cmd.target === "secured") this.openWindow(cmd);
+    return true;
+  }
+
+  /** The 30 s send window of a lock (E4, F4). Behind an unlock write that is still running, it opens when that settles (G1). */
+  private openWindow(cmd: Command): void {
+    const expire = (): NodeJS.Timeout => setTimeout(() => this.expire(cmd), COMMAND_TIMEOUT_MS);
+    if (cmd.window) clearTimeout(cmd.window);
+    if (this.straggler?.deviceId !== cmd.deviceId || this.straggler.verb !== "unlock") {
+      cmd.window = expire();
+      return;
+    }
+    cmd.promoted = true;
+    cmd.window = setTimeout(() => (cmd.window = expire()), SETTLE_WAIT_MS);
+    this.opts.log.info(`${cmd.logId}: the earlier unlock request is still running; the lock request will be sent when it ends.`);
   }
 
   /** A lock (or a promoted pending lock) not sent within its window (E4, F4). */
@@ -398,9 +465,12 @@ export class CommandController {
     const locked = cmd.target === "secured";
     // Layer 2: true only for an unlock while unlock is enabled.
     const allowUnlock = this.unlockEnabled && cmd.target === "unsecured";
+    const unlockUnresolved = locked && this.unlockUnresolved(cmd.deviceId);
     let r: RpcResult<"set_locked">;
     try {
-      r = await helper.request("set_locked", { deviceId: cmd.deviceId, locked, allowUnlock });
+      r = await helper.request("set_locked", {
+        deviceId: cmd.deviceId, locked, allowUnlock, unlockUnresolved, sendBy: locked ? null : sendBy(cmd),
+      });
     } catch {
       // WorkerBusyError: the guard above makes this a programming error. Nothing was sent.
       this.writing = null;
@@ -421,12 +491,27 @@ export class CommandController {
     const verb = verbOf(cmd);
     switch (result.outcome) {
       case "refused":
+        if (result.reason === "jammed") {
+          this.refusedByJam(cmd);
+          return;
+        }
+        if (result.reason === "unlock_expired") {
+          this.opts.log.warn(`${cmd.logId}: unlock request not sent: the fresh check took longer than the ${HOLD_MS / 1000} s an unlock may take to go out; ${secs} s. Nothing was sent.`);
+          this.finish(cmd, "busy");
+          return;
+        }
+        this.opts.applyRefusal(cmd.deviceId, result.reason, generation, result.fetchSeq);
         this.opts.log.warn(`${cmd.logId}: ${verb} request refused by the fresh check (${result.reason.replace(/_/g, " ")}); ${secs} s. Nothing was sent.`);
         this.finish(cmd, "not_allowed");
         return;
       case "already":
         this.opts.applySnapshot(result.snapshot, generation);
         this.freshRead(cmd, result.snapshot, generation);
+        if (this.unproven(result.snapshot)) {
+          this.opts.log.warn(`${cmd.logId}: the Schlage cloud shows ${stateOf(cmd)}, but the lock has not been in contact since it was last asked to ${verb}. Not confirmed, and no ${verb} request sent. Check the door.`);
+          this.finish(cmd, "communication");
+          return;
+        }
         this.opts.log.info(`${cmd.logId} already ${stateOf(cmd)} (fresh read; no ${verb} request sent).`);
         this.finish(cmd, null);
         return;
@@ -434,6 +519,7 @@ export class CommandController {
         this.opts.applySnapshot(result.preSnapshot, generation);
         this.freshRead(cmd, result.preSnapshot, generation);
         cmd.pre = Date.parse(result.preConnectivityUpdatedAt);
+        this.requireContact(cmd, result.preSnapshot);
         cmd.replyAt = this.now();
         cmd.replyTicket = this.tickets;
         cmd.phase = "confirming";
@@ -461,6 +547,25 @@ export class CommandController {
     }
   }
 
+  /** G3: from now on the requested state counts only with a contact newer than the write. A state it already had is not new. */
+  private requireContact(cmd: Command, before: LockSnapshot): void {
+    const rec = this.opts.record(cmd.deviceId);
+    if (rec === undefined || cmd.pre === null || before.lockState === wantedState(cmd.target)) return;
+    rec.requestedAfter[cmd.target] = cmd.pre;
+  }
+
+  private unproven(s: LockSnapshot): boolean {
+    const rec = this.opts.record(s.deviceId);
+    return rec !== undefined && awaitingContact(rec, s);
+  }
+
+  /** G1: an unlock is unresolved and the fresh read shows a jam. Nothing was sent; UNKNOWN until the next read. */
+  private refusedByJam(cmd: Command): void {
+    this.opts.log.warn(`${cmd.logId}: lock request not sent: the lock reports JAMMED and an earlier unlock request is unresolved. Nothing was sent; showing Unknown until the next fresh read. The door may be unlocked. Check it.`);
+    this.setUnknown(cmd, "unlock");
+    this.finish(cmd, "not_allowed");
+  }
+
   private onWriteFailure(cmd: Command, err: RpcFailure): void {
     const secs = this.secs(cmd);
     const verb = verbOf(cmd);
@@ -468,6 +573,9 @@ export class CommandController {
       const rest = verb === "unlock"
         ? "Not retried; the door may be unlocked. Showing Unknown until the next fresh read."
         : "Not retried; showing Unknown until the next fresh read.";
+      if (this.opts.helper()?.isWorkerBusy("command") === true) {
+        this.straggler = { deviceId: cmd.deviceId, verb, generation: cmd.generation ?? -1 };
+      }
       this.opts.log.warn(`${cmd.logId}: ${verb} request outcome unknown (${describe(err)}) after ${secs} s. ${rest}`);
       this.markUnknown(cmd);
       return;
@@ -547,8 +655,9 @@ export class CommandController {
    * Every applied list result passes through here: poll results (`ownSentAt`
    * null) and this controller's confirmation reads. Only own reads with a
    * ticket after the `accepted` reply can confirm (E3). Any read with a ticket
-   * after an unknown outcome, or from a newer helper process, clears it.
-   * Poll results also feed the late-change watch (F9).
+   * after an unknown outcome, or from a newer helper process, clears it, but
+   * not while the helper is still running that write.
+   * All of them feed the late-change watch of a lock with no command (F9).
    */
   observe(result: ListLocksResult, generation: number, ticket: number, ownSentAt: number | null = null): void {
     for (const s of result.locks) {
@@ -557,10 +666,11 @@ export class CommandController {
           && ticket > cmd.replyTicket && generation === cmd.generation) {
         this.check(cmd, s, ownSentAt);
       }
-      const lateLine = ownSentAt === null && !this.active.has(s.deviceId) ? this.lateChange(s) : null;
+      const lateLine = cmd === undefined ? this.lateChange(s) : null;
       this.watchSeen(s);
       const u = this.unknown.get(s.deviceId);
-      if (u !== undefined && (generation !== u.generation || ticket > u.ticket)) {
+      const running = this.straggler?.deviceId === s.deviceId && this.straggler.generation === generation;
+      if (u !== undefined && !running && (generation !== u.generation || ticket > u.ticket)) {
         this.clearUnknown(s.deviceId, lateLine);
       } else if (lateLine !== null) {
         // The controller logs this transition itself, then marks it logged.
@@ -575,18 +685,18 @@ export class CommandController {
   private check(cmd: Command, s: LockSnapshot, sentAt: number): void {
     const cu = commandClockAt(s);
     const advanced = cu !== null && cmd.pre !== null && cu > cmd.pre;
-    const wanted = cmd.target === "secured" ? "locked" : "unlocked";
-    cmd.lastSeen = { state: s.lockState, advanced };
+    cmd.lastSeen = { state: s.lockState, advanced, connected: s.connected };
     const offset = ((sentAt - (cmd.replyAt as number)) / 1000).toFixed(1);
-    this.opts.log.debug(`${cmd.logId}: confirmation read +${offset} s: ${s.lockState.toUpperCase()}, contact ${advanced ? "advanced" : "not advanced"}.`);
-    if (!advanced) return;
+    this.opts.log.debug(`${cmd.logId}: confirmation read +${offset} s: ${s.lockState.toUpperCase()}, contact ${advanced ? "advanced" : "not advanced"}${s.connected ? "" : ", disconnected"}.`);
+    if (!advanced || !s.connected) return;
     const rec = this.opts.record(cmd.deviceId);
     const kind = rec?.actionKind ?? "unknown";
-    if (s.lockState === wanted) {
+    if (s.lockState === wantedState(cmd.target)) {
       const how = HAND_ACTIONS.has(kind) ? `reached by ${actionText(kind)}` : `last action: ${actionText(kind)}`;
       this.opts.log.info(`${cmd.logId} now ${stateOf(cmd)} (reported after HomeKit ${verbOf(cmd)} request; ${how}; ${this.secs(cmd)} s).`);
       // The target was reached: an older watch for the same target is moot.
       if (this.late.get(cmd.deviceId)?.target === cmd.target) this.late.delete(cmd.deviceId);
+      if (cmd.target === "unsecured") this.unresolvedUnlocks.delete(cmd.deviceId);
       this.finish(cmd, null);
       return;
     }
@@ -603,7 +713,7 @@ export class CommandController {
     const kind = this.opts.record(cmd.deviceId)?.actionKind ?? "unknown";
     const last = seen === null
       ? "no read counted"
-      : `last read: ${stateWord(seen.state)}, contact ${seen.advanced ? "advanced" : "not advanced"}; last action: ${actionText(kind)}`;
+      : `last read: ${stateWord(seen.state)}, contact ${seen.advanced ? "advanced" : "not advanced"}${seen.connected ? "" : ", disconnected"}; last action: ${actionText(kind)}`;
     const later = verbOf(cmd) === "unlock" ? "the lock may still unlock later" : "the lock may still lock later";
     this.opts.log.warn(`${cmd.logId} did not confirm ${stateOf(cmd)} within ${COMMAND_TIMEOUT_MS / 1000} s (${last}). No retry; ${later}.`);
     this.startWatch(cmd);
@@ -643,16 +753,20 @@ export class CommandController {
     cmd.promoted = true;
     this.active.set(deviceId, cmd);
     this.queue.push(cmd);
-    cmd.timers.push(setTimeout(() => this.expire(cmd), COMMAND_TIMEOUT_MS));
-    this.opts.log.info(`${cmd.logId}: the unlock request has finished; sending the queued lock request.`);
+    this.openWindow(cmd);
+    if (this.straggler?.deviceId !== deviceId) {
+      this.opts.log.info(`${cmd.logId}: the unlock request has finished; sending the queued lock request.`);
+    }
+  }
+
+  private setUnknown(cmd: Command, verb: Verb): void {
+    this.unknown.set(cmd.deviceId, {
+      generation: cmd.generation ?? -1, ticket: this.tickets, target: this.opts.record(cmd.deviceId)?.lastKnownTarget ?? null, verb,
+    });
   }
 
   private markUnknown(cmd: Command): void {
-    const deviceId = cmd.deviceId;
-    const rec = this.opts.record(deviceId);
-    this.unknown.set(deviceId, {
-      generation: cmd.generation ?? -1, ticket: this.tickets, target: rec?.lastKnownTarget ?? null, verb: verbOf(cmd),
-    });
+    this.setUnknown(cmd, verbOf(cmd));
     this.startWatch(cmd);
     this.finish(cmd, cmd.hold.settled ? null : "communication", true);
   }
@@ -699,21 +813,29 @@ export class CommandController {
   // ---------------------------------------------------------------- late-change watch (F9)
 
   private startWatch(cmd: Command): void {
+    if (cmd.target === "unsecured") this.unresolvedUnlocks.set(cmd.deviceId, this.now());
     const s = this.opts.record(cmd.deviceId)?.snapshot ?? null;
     const stamp = s === null ? cmd.pre : maxOrNull(commandClockAt(s), cmd.pre);
-    this.late.set(cmd.deviceId, { target: cmd.target, endedAt: this.now(), stamp, state: s?.lockState ?? null });
+    const state = s === null || this.unproven(s) ? null : s.lockState;
+    this.late.set(cmd.deviceId, { target: cmd.target, endedAt: this.now(), stamp, state });
+  }
+
+  /** G1: an unlock of this lock ended without confirmation and may still land. */
+  private unlockUnresolved(deviceId: string): boolean {
+    const endedAt = this.unresolvedUnlocks.get(deviceId);
+    return endedAt !== undefined && this.now() - endedAt <= LATE_WATCH_MS;
   }
 
   /** Remember the latest state and stamp for a watched lock. */
   private watchSeen(s: LockSnapshot): void {
     const w = this.late.get(s.deviceId);
-    if (w === undefined) return;
+    if (w === undefined || this.unproven(s)) return;
     w.stamp = maxOrNull(commandClockAt(s), w.stamp);
     w.state = s.lockState;
   }
 
   /**
-   * A poll of a watched lock: the line to log if it reached the watched
+   * A read of a watched lock: the line to log if it reached the watched
    * target with an advanced stamp and no hand action, else null. Ends the
    * watch at 10 min, at a hand-action change, or when it reports.
    */
@@ -731,14 +853,16 @@ export class CommandController {
     const rec = this.opts.record(s.deviceId);
     const kind = rec?.actionKind ?? "unknown";
     if (HAND_ACTIONS.has(kind)) {
-      this.late.delete(s.deviceId);
+      // A check-in keeps the last action: only a change of state is a new one.
+      if (w.state !== null && s.lockState !== w.state) this.late.delete(s.deviceId);
       return null;
     }
-    const wanted = w.target === "secured" ? "locked" : "unlocked";
+    const wanted = wantedState(w.target);
     if (s.lockState !== wanted || w.state === wanted || (kind !== "remote" && kind !== "unknown")) return null;
     this.late.delete(s.deviceId);
     const mins = ((now - w.endedAt) / 60_000).toFixed(1);
     const unlock = w.target === "unsecured";
+    if (unlock) this.unresolvedUnlocks.delete(s.deviceId); // it landed
     const state = unlock ? "UNSECURED" : "SECURED";
     const logId = rec?.logId ?? "lock";
     return {
@@ -777,7 +901,7 @@ export class CommandController {
       },
     };
     return {
-      deviceId: rec.deviceId, logId: rec.logId, target, requestedAt: this.now(), phase, hold, timers: [], promoted: false,
+      deviceId: rec.deviceId, logId: rec.logId, target, requestedAt: this.now(), phase, hold, timers: [], window: null, promoted: false,
       generation: null, sendTicket: null, pre: null, replyAt: null, replyTicket: null, slots: [], lastSeen: null,
     };
   }
@@ -785,6 +909,8 @@ export class CommandController {
   private clearTimers(cmd: Command): void {
     for (const t of cmd.timers) clearTimeout(t);
     cmd.timers = [];
+    if (cmd.window) clearTimeout(cmd.window);
+    cmd.window = null;
   }
 
   private secs(cmd: Command): string {
@@ -814,6 +940,15 @@ export class CommandController {
 
 function verbOf(cmd: Command): Verb {
   return cmd.target === "secured" ? "lock" : "unlock";
+}
+
+function wantedState(target: TargetState): "locked" | "unlocked" {
+  return target === "secured" ? "locked" : "unlocked";
+}
+
+/** F3/G2: when an unlock may no longer be sent, in ms since the epoch. */
+function sendBy(cmd: Command): number {
+  return cmd.requestedAt + HOLD_MS;
 }
 
 function stateOf(cmd: Command): string {
