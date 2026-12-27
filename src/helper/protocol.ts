@@ -42,7 +42,7 @@ export const SET_LOCKED_OUTCOMES = ["refused", "already", "accepted"] as const;
 export const REFUSAL_REASONS = [
   "missing_from_list", "ble_transport", "not_a_lock", "read_only_type", "not_allowlisted",
   "unlock_not_allowed", "disconnected", "operating_mode", "no_contact_time",
-  "contact_threshold_uncalibrated", "contact_stale",
+  "contact_threshold_uncalibrated", "contact_stale", "jammed", "unlock_expired",
 ] as const;
 /** Error kinds the helper reports. Node adds `local` for its own failures. */
 export const HELPER_ERROR_KINDS = [
@@ -127,11 +127,21 @@ export interface HelperError {
   message: string;
 }
 
+export interface SetLockedParams {
+  deviceId: string;
+  locked: boolean;
+  allowUnlock: boolean;
+  /** Lock requests only (G1): an earlier unlock may still land, so write even if the lock reads locked. */
+  unlockUnresolved: boolean;
+  /** Unlock requests only (G2): the helper must not start the write after this time (ms since the epoch). */
+  sendBy: number | null;
+}
+
 export interface MethodMap {
   hello: { params: EmptyResult; result: HelloResult };
   login: { params: { username: string; password: string }; result: EmptyResult };
   list_locks: { params: EmptyResult; result: ListLocksResult };
-  set_locked: { params: { deviceId: string; locked: boolean; allowUnlock: boolean }; result: SetLockedResult };
+  set_locked: { params: SetLockedParams; result: SetLockedResult };
   shutdown: { params: EmptyResult; result: EmptyResult };
 }
 export type Method = keyof MethodMap;

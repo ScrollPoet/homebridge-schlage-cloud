@@ -22,7 +22,12 @@ The ``accepted`` result carries only the pre-write snapshot.
 Unlock (M5b) needs two things here: the process was started with
 ``--unlock-enabled`` (``unlock_enabled``, reported in ``hello``) and the
 request says ``allowUnlock: true``. The policy checks both; the backend
-checks its own copy of the spawn flag and the request bit again.
+checks its own copy of the spawn flag and the request bit again. An unlock is
+also refused if its ``sendBy`` has passed when the write would start (G2).
+
+A lock request with ``unlockUnresolved: true`` (G1) is written even if the
+fresh read already shows locked, because an earlier unlock may still land. It
+is refused if the fresh read shows a jam.
 """
 
 from __future__ import annotations
@@ -40,7 +45,7 @@ from . import __version__
 from .backend import Backend, CommandsDisabledError, UnlockDisabledError
 from .errors import ErrorInfo, Kind, Phase, classify, protocol_error
 from .mapping import build_snapshot, build_snapshots
-from .policy import RefusalReason, command_refusal
+from .policy import RefusalReason, command_refusal, unlock_expired
 from .protocol import (
     MAX_LINE_BYTES,
     OUTCOME_ACCEPTED,
@@ -265,6 +270,8 @@ class Service:
         device_id = req.params["deviceId"]
         locked = req.params["locked"]
         allow_unlock = req.params["allowUnlock"]
+        # G1: an earlier unlock may still land, so "already locked" proves nothing.
+        unresolved = locked and req.params["unlockUnresolved"]
         if (unavailable := self._unavailable(req, writeAttempted=False)) is not None:
             return unavailable
         try:
@@ -279,11 +286,18 @@ class Service:
             return self._fail(req, classify(exc, Phase.COMMAND), writeAttempted=False)
 
         lid = log_id(device_id)
+        if reason is None and unresolved and snapshot["lockState"] == "jammed":
+            reason = RefusalReason.JAMMED
         if reason is not None:
             self.log("info", "command_refused", lock=lid, locked=locked, reason=reason.value)
             return encode_ok(req.id, {"outcome": OUTCOME_REFUSED, "reason": reason.value, "fetchSeq": seq})
-        if snapshot["lockState"] == ("locked" if locked else "unlocked"):
+        if snapshot["lockState"] == ("locked" if locked else "unlocked") and not unresolved:
             return encode_ok(req.id, {"outcome": OUTCOME_ALREADY, "snapshot": snapshot, "fetchSeq": seq})
+        # G2: last, so the time the fresh read took counts.
+        if not locked and unlock_expired(req.params["sendBy"], self._clock()):
+            self.log("warn", "command_refused", lock=lid, locked=locked, reason=RefusalReason.UNLOCK_EXPIRED.value)
+            return encode_ok(req.id, {"outcome": OUTCOME_REFUSED, "reason": RefusalReason.UNLOCK_EXPIRED.value,
+                                      "fetchSeq": seq})
 
         try:
             self._backend.write_locked(target, locked, allow_unlock=allow_unlock)

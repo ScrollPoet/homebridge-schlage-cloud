@@ -107,7 +107,7 @@ Configure the plugin in the Homebridge UI. A minimal entry in `config.json` look
 ## What HomeKit shows
 
 - **No Response** until the first successful read after each start, and whenever the plugin cannot vouch for the lock: the cloud has not been read successfully for a few minutes, the lock is offline or missing from the account, or sign-in failed.
-- **Unknown** when the lock has not been in contact with the cloud recently enough, so the cloud's state may be out of date. For a lock that checks in with the cloud every hour, that is after about two hours without contact.
+- **Unknown** when the lock has not been in contact with the cloud recently enough, so the cloud's state may be out of date. For a lock that checks in with the cloud every hour, that is after about two hours without contact. The lock also shows Unknown when the cloud reports the state you asked for but the lock itself has not been in contact since the request.
 - A wrong password stops the plugin from signing in again until Homebridge restarts. It also never tries more than 3 sign-ins per hour.
 - The plugin never removes an accessory. If a lock disappears from the account, the plugin logs how to remove it in the Homebridge UI.
 
@@ -116,7 +116,8 @@ Configure the plugin in the Homebridge UI. A minimal entry in `config.json` look
 - Only for lock types the plugin allows commands on, and only when the lock has reported to the cloud recently. Otherwise the Home app shows the request as refused, and nothing is sent.
 - The plugin checks the lock once more just before sending, sends the request once, and never retries it.
 - The Home app's target changes at once; the lock's state changes only when a later read from the cloud shows the lock locked and newly reported. If that does not happen within 30 seconds, the target goes back and the log says so. The lock may still lock later.
-- If the request may have reached the lock but the plugin cannot tell (a timeout, or the helper stopped), the lock shows **Unknown** until the next read.
+- If the request may have reached the lock but the plugin cannot tell (a timeout, or the helper stopped), the lock shows **Unknown** until the request has ended and a new read has succeeded.
+- If the lock already reads as locked, nothing is sent. The exception is a lock request within 10 minutes of an unlock that was never confirmed: it is sent anyway, because that unlock may still take effect. If the lock reports a jam at that point, nothing is sent, the lock shows **Unknown** until the next read, and the log warns you to check the door.
 
 ## Unlock (off by default)
 
@@ -136,9 +137,10 @@ This plugin uses an unofficial cloud API. It can fail or change without notice. 
 
 - Each unlock request is sent once and never retried. The plugin checks the lock once more just before sending.
 - The lock shows Unlocked only when a later read from the cloud shows it unlocked and newly in contact. If that does not happen within 30 seconds, the Home app goes back to the lock's last known state and the log says so. **The door may still unlock later.** If it does within 10 minutes, the log says the change may be that request arriving late.
+- An unlock is sent within 5 seconds of your request or not at all. If the check just before sending takes longer than that, nothing is sent and the log says so.
 - An unlock request is never queued. If the plugin is busy with another request for that lock, the Home app shows the unlock as refused and nothing is sent; tap again when the lock is idle.
-- If you tap Lock while an unlock is in progress, the lock request waits until the unlock has finished and is then sent.
-- If the plugin cannot tell whether an unlock reached the lock (a timeout, or the helper stopped), the lock shows **Unknown** until the next read, and another unlock is refused until then.
+- If you tap Lock while an unlock is in progress, the lock request waits until the unlock has finished and is then sent. If the unlock was not confirmed, the lock request is sent even if the lock still reads as locked (see [Lock requests from HomeKit](#lock-requests-from-homekit) for the one exception, a jam).
+- If the plugin cannot tell whether an unlock reached the lock (a timeout, or the helper stopped), the lock shows **Unknown** until the request has ended and a new read has succeeded, and another unlock is refused until then.
 
 ## Supported locks
 
@@ -205,6 +207,10 @@ Start with the Homebridge log. Lines from this plugin refer to each lock as `loc
 | `Helper unlock setting does not match the plugin setting; unlock is refused until the plugin restarts.` | Restart the plugin's bridge. If it happens again, it is a bug: please open an issue. |
 | `did not confirm LOCKED within 30 s … No retry` (or `UNLOCKED`) | The request was sent once and was not confirmed in time. **Check the door.** It may still lock or unlock later. |
 | `reported JAMMED` | Check the door. The bolt may be blocked. |
+| `lock request not sent: the lock reports JAMMED and an earlier unlock request is unresolved` | **Check the door.** It may be unlocked. Clear the bolt, then lock it again. |
+| `queued lock request not sent within 30 s` | **Check the door.** The helper was busy or not ready for too long, so the lock request was dropped. |
+| `unlock request not sent: the fresh check took longer than the 5 s…` | The Schlage cloud was slow. Nothing was sent; try again. |
+| `the Schlage cloud shows LOCKED, but the lock has not been in contact since…` (or `UNLOCKED`) | **Check the door.** The lock itself has not confirmed that state yet. |
 | A lock in HomeKit mode is missing | Skipped by default; see `includeHomeKitModeLocks`. |
 | `… is missing from the Schlage cloud's lock list` | The lock was removed from the account. The accessory is kept; remove it in the Homebridge UI if you meant to. |
 

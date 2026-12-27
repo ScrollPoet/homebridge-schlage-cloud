@@ -374,7 +374,7 @@ def test_service_discards_the_put_reply(real_lock, recorder, monkeypatch):
         "username": PLANTED_EMAIL, "password": PLANTED_PASSWORD}}).encode())
     out.wait(1)
     service.handle_line(json.dumps({"id": 2, "method": "set_locked", "params": {
-        "deviceId": SYNTHETIC_DEVICE_ID, "locked": True, "allowUnlock": False}}).encode())
+        "deviceId": SYNTHETIC_DEVICE_ID, "locked": True, "allowUnlock": False, "unlockUnresolved": False, "sendBy": None}}).encode())
     resp = out.wait(2)[1]
     assert resp["id"] == 2 and resp["result"]["outcome"] == "accepted", resp
     assert resp["result"]["preSnapshot"]["lockState"] == "unlocked"
@@ -421,8 +421,9 @@ def test_service_with_real_backend_locks_and_refuses_unlock(recorder, monkeypatc
     requests = [
         {"id": 1, "method": "login", "params": {"username": PLANTED_EMAIL, "password": PLANTED_PASSWORD}},
         {"id": 2, "method": "list_locks"},
-        {"id": 3, "method": "set_locked", "params": {"deviceId": SYNTHETIC_DEVICE_ID, "locked": True, "allowUnlock": False}},
-        {"id": 4, "method": "set_locked", "params": {"deviceId": SYNTHETIC_DEVICE_ID, "locked": False, "allowUnlock": True}},
+        {"id": 3, "method": "set_locked", "params": {"deviceId": SYNTHETIC_DEVICE_ID, "locked": True, "allowUnlock": False, "unlockUnresolved": False, "sendBy": None}},
+        {"id": 4, "method": "set_locked", "params": {"deviceId": SYNTHETIC_DEVICE_ID, "locked": False, "allowUnlock": True,
+        "unlockUnresolved": False, "sendBy": int(time.time() * 1000) + 4000}},
     ]
     for i, req in enumerate(requests, start=1):
         service.handle_line(json.dumps(req).encode())
@@ -454,7 +455,8 @@ def test_opted_in_service_with_real_backend_unlocks_once(real_locked_lock, recor
         "username": PLANTED_EMAIL, "password": PLANTED_PASSWORD}}).encode())
     out.wait(1)
     service.handle_line(json.dumps({"id": 2, "method": "set_locked", "params": {
-        "deviceId": SYNTHETIC_DEVICE_ID, "locked": False, "allowUnlock": True}}).encode())
+        "deviceId": SYNTHETIC_DEVICE_ID, "locked": False, "allowUnlock": True,
+        "unlockUnresolved": False, "sendBy": int(time.time() * 1000) + 4000}}).encode())
     resp = out.wait(2)[1]
     assert resp["result"]["outcome"] == "accepted", resp
     assert resp["result"]["preSnapshot"]["lockState"] == "locked"
@@ -480,7 +482,8 @@ def test_service_with_real_backend_refuses_unlock_unless_both_layers_opt_in(
         "username": PLANTED_EMAIL, "password": PLANTED_PASSWORD}}).encode())
     out.wait(1)
     service.handle_line(json.dumps({"id": 2, "method": "set_locked", "params": {
-        "deviceId": SYNTHETIC_DEVICE_ID, "locked": False, "allowUnlock": True}}).encode())
+        "deviceId": SYNTHETIC_DEVICE_ID, "locked": False, "allowUnlock": True,
+        "unlockUnresolved": False, "sendBy": int(time.time() * 1000) + 4000}}).encode())
     resp = out.wait(2)[1]
     assert (resp["result"]["outcome"], resp["result"]["reason"]) == ("refused", "unlock_not_allowed")
     assert transport.calls == []

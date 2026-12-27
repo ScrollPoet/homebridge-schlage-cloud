@@ -139,7 +139,7 @@ def test_production_stdout_is_only_json_and_credentials_never_appear():
         LOGIN,
         {"id": 2, "method": "list_locks"},
         {"id": 3, "method": "set_locked",
-         "params": {"deviceId": SYNTHETIC_DEVICE_ID, "locked": True, "allowUnlock": False}},
+         "params": {"deviceId": SYNTHETIC_DEVICE_ID, "locked": True, "allowUnlock": False, "unlockUnresolved": False, "sendBy": None}},
         {"id": 4, "method": "shutdown"},
     ]
     code, out, err = run(PRODUCTION, requests)
@@ -196,7 +196,7 @@ def test_fake_set_locked_during_slow_read_finishes_first(live):
     time.sleep(0.2)
     t0 = time.monotonic()
     h.send({"id": "cmd", "method": "set_locked",
-            "params": {"deviceId": SYNTHETIC_DEVICE_ID, "locked": True, "allowUnlock": False}})
+            "params": {"deviceId": SYNTHETIC_DEVICE_ID, "locked": True, "allowUnlock": False, "unlockUnresolved": False, "sendBy": None}})
     first, second = h.read(), h.read()
     assert first["id"] == "cmd" and first["result"]["outcome"] == "accepted"
     assert second["id"] == "read" and time.monotonic() - t0 >= 1.5
@@ -219,7 +219,7 @@ def test_fake_shutdown_within_3s_with_hung_worker(live):
                       specs=[{"raw_lock_state": 0}]))
     h.send({"id": "stuck-read", "method": "list_locks"})
     h.send({"id": "stuck-write", "method": "set_locked",
-            "params": {"deviceId": SYNTHETIC_DEVICE_ID, "locked": True, "allowUnlock": False}})
+            "params": {"deviceId": SYNTHETIC_DEVICE_ID, "locked": True, "allowUnlock": False, "unlockUnresolved": False, "sendBy": None}})
     time.sleep(0.3)
     t0 = time.monotonic()
     h.send({"id": "bye", "method": "shutdown"})
@@ -275,8 +275,10 @@ def test_fake_slow_read_then_shutdown_drops_late_reply():
 
 # ---------------- unlock through the spawn flag (M5b, F1) ----------------
 
-UNLOCK = {"id": "u", "method": "set_locked",
-          "params": {"deviceId": SYNTHETIC_DEVICE_ID, "locked": False, "allowUnlock": True}}
+def unlock_request() -> dict:
+    return {"id": "u", "method": "set_locked",
+            "params": {"deviceId": SYNTHETIC_DEVICE_ID, "locked": False, "allowUnlock": True,
+                       "unlockUnresolved": False, "sendBy": int(time.time() * 1000) + 4000}}
 
 
 def accepted_lines(err: str) -> list[dict]:
@@ -295,7 +297,7 @@ def accepted_lines(err: str) -> list[dict]:
 ])
 def test_fake_unlock_needs_the_spawn_flag(args, scenario, outcome, event):
     cmd = fake_cmd(*args, specs=[{"raw_lock_state": 1}], allowlist=["be489wifi"], **scenario)
-    code, out, err = run(cmd, [{"id": 1, "method": "hello"}, LOGIN, UNLOCK])
+    code, out, err = run(cmd, [{"id": 1, "method": "hello"}, LOGIN, unlock_request()])
     assert code == 0, err
     hello, _, resp = parse_all(out)
     assert hello["result"]["unlockEnabled"] is ("--unlock-enabled" in args)

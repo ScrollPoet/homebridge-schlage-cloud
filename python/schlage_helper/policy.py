@@ -179,6 +179,7 @@ def classify_device_type(device_type: object) -> DeviceClass:
 class RefusalReason(StrEnum):
     # "missing_from_list" (the lock is absent from the fresh read) is decided
     # in the service before this check runs; see service.REFUSED_MISSING.
+    # JAMMED and UNLOCK_EXPIRED are decided there after it, right before the write.
     BLE_TRANSPORT = "ble_transport"
     NOT_ALLOWLISTED = "not_allowlisted"
     READ_ONLY_TYPE = "read_only_type"
@@ -189,6 +190,25 @@ class RefusalReason(StrEnum):
     CONTACT_THRESHOLD_UNCALIBRATED = "contact_threshold_uncalibrated"
     CONTACT_STALE = "contact_stale"
     UNLOCK_NOT_ALLOWED = "unlock_not_allowed"
+    JAMMED = "jammed"
+    UNLOCK_EXPIRED = "unlock_expired"
+
+
+# The unlock send window (G2): Node's 5 s HomeKit hold, in ms.
+UNLOCK_WINDOW_MS = 5000
+
+
+def unlock_expired(send_by: object, now: datetime) -> bool:
+    """Whether an unlock may no longer be sent (G2).
+
+    ``send_by`` is Node's deadline in ms since the epoch, on the same machine's
+    clock. A missing deadline, or one further away than the whole window (the
+    clock was set back), counts as expired.
+    """
+    if type(send_by) is not int:
+        return True
+    left = send_by - now.timestamp() * 1000
+    return not 0 < left <= UNLOCK_WINDOW_MS
 
 
 # Operating modes in which the Schlage cloud controls the lock. "not_reported"

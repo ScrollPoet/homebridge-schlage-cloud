@@ -31,7 +31,7 @@ import type { ActionKind, ListLocksResult, LockSnapshot, RefusalReason } from ".
 import { logId } from "./ids.js";
 import type { Logger } from "./logger.js";
 import type { Redactor } from "./redact.js";
-import { reportedTarget, type LockView } from "./stateMapping.js";
+import { awaitingContact, reportedTarget, type LockView } from "./stateMapping.js";
 
 export const MISSING_WARN_MS = 24 * 60 * 60_000;
 /** lastSeenAt is written back to the accessory cache at most this often. */
@@ -260,7 +260,7 @@ export class Discovery {
     rec.cloudName = s.name;
     rec.snapshot = s;
     rec.appliedAt = now;
-    rec.lastKnownTarget = reportedTarget(s) ?? rec.lastKnownTarget;
+    if (!awaitingContact(rec, s)) rec.lastKnownTarget = reportedTarget(s) ?? rec.lastKnownTarget;
     return true;
   }
 
@@ -294,6 +294,7 @@ function newRecord(context: LockContext): LockRecord {
     appliedAt: null,
     presence: "present",
     lastKnownTarget: null,
+    requestedAfter: {},
     missingWarnedAt: null,
     persistedSeenAt: null,
     cloudName: null,

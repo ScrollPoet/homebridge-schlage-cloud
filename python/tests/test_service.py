@@ -67,8 +67,9 @@ def eligible(monkeypatch):
     monkeypatch.setattr(policy, "COMMAND_ALLOWLIST", frozenset({"be489wifi"}))
 
 
-SET_LOCK = {"deviceId": SYNTHETIC_DEVICE_ID, "locked": True, "allowUnlock": False}
-SET_UNLOCK = {"deviceId": SYNTHETIC_DEVICE_ID, "locked": False, "allowUnlock": True}
+SET_LOCK = {"deviceId": SYNTHETIC_DEVICE_ID, "locked": True, "allowUnlock": False, "unlockUnresolved": False, "sendBy": None}
+# outcome() adds a live "sendBy" to an unlock that has none.
+SET_UNLOCK = {"deviceId": SYNTHETIC_DEVICE_ID, "locked": False, "allowUnlock": True, "unlockUnresolved": False}
 
 
 def test_hello():
@@ -168,7 +169,12 @@ def test_worker_is_free_again_as_soon_as_its_response_is_visible():
     assert all(obj.get("ok") is True for _, obj in out.lines)
 
 
+def ms_from_now(ms):
+    return int(time.time() * 1000) + ms
+
+
 def outcome(service, out, params, request_id="x"):
+    params = {"sendBy": ms_from_now(4000), **params}
     send(service, {"id": request_id, "method": "set_locked", "params": params})
     out.wait(len(out.lines) + 1)
     return out.by_id(request_id)
@@ -486,3 +492,65 @@ def test_fake_write_outcomes_drive_later_reads(eligible):
     late = read("late")
     assert late[late_id]["lockState"] == "locked" and late[late_id]["connectivityUpdatedAt"] > pre[late_id]
     assert late[late_id]["lastActionKind"] == "remote"
+
+
+# ---- GHSA-7gfh-3rwf-7hff: G1 (an unresolved unlock) and G2 (the unlock deadline)
+def test_lock_is_written_when_already_locked_only_if_an_unlock_is_unresolved(eligible):
+    backend = FakeBackend([{"raw_lock_state": 1}])
+    service, out, _ = make_service(backend)
+    assert outcome(service, out, SET_LOCK, request_id=1)["result"]["outcome"] == "already"
+    assert backend.writes == []
+    r = outcome(service, out, {**SET_LOCK, "unlockUnresolved": True}, request_id=2)["result"]
+    assert r["outcome"] == "accepted" and r["preSnapshot"]["lockState"] == "locked"
+    assert backend.writes == [(SYNTHETIC_DEVICE_ID, True)]
+
+
+def test_lock_on_a_jam_is_refused_only_if_an_unlock_is_unresolved(eligible):
+    backend = FakeBackend([{"raw_lock_state": 2, "on_write": "never"}])
+    service, out, _ = make_service(backend)
+    r = outcome(service, out, {**SET_LOCK, "unlockUnresolved": True}, request_id=1)["result"]
+    assert (r["outcome"], r["reason"]) == ("refused", "jammed")
+    assert backend.writes == []
+    assert outcome(service, out, SET_LOCK, request_id=2)["result"]["outcome"] == "accepted"  # E6 unchanged
+
+
+def test_an_unresolved_unlock_never_lets_a_lock_past_the_other_checks(eligible):
+    backend = FakeBackend([{"raw_lock_state": 1, "connected": False}])
+    service, out, _ = make_service(backend)
+    r = outcome(service, out, {**SET_LOCK, "unlockUnresolved": True})["result"]
+    assert (r["outcome"], r["reason"]) == ("refused", "disconnected")
+    assert backend.writes == []
+
+
+def test_unlock_unresolved_has_no_effect_on_an_unlock(eligible):
+    backend = FakeBackend([{"raw_lock_state": 0}], unlock_enabled=True)
+    service, out, _ = make_service(backend, unlock_enabled=True)
+    assert outcome(service, out, {**SET_UNLOCK, "unlockUnresolved": True})["result"]["outcome"] == "already"
+    assert backend.writes == []
+
+
+def test_unlock_is_not_sent_when_the_fresh_read_used_up_its_time(eligible):
+    backend = FakeBackend([{"raw_lock_state": 1}], unlock_enabled=True, command_read_delay_s=0.4)
+    service, out, log = make_service(backend, unlock_enabled=True)
+    r = outcome(service, out, {**SET_UNLOCK, "sendBy": ms_from_now(200)})["result"]
+    assert (r["outcome"], r["reason"]) == ("refused", "unlock_expired")
+    assert backend.writes == [] and backend.refused_writes == []
+    time.sleep(0.05)
+    assert '"reason":"unlock_expired"' in log.text()
+
+
+@pytest.mark.parametrize("send_by", [None, 0, "past", "too_far"])
+def test_unlock_without_a_usable_deadline_is_not_sent(eligible, send_by):
+    value = {"past": ms_from_now(-1), "too_far": ms_from_now(60_000)}.get(send_by, send_by)
+    backend = FakeBackend([{"raw_lock_state": 1}], unlock_enabled=True)
+    service, out, _ = make_service(backend, unlock_enabled=True)
+    r = outcome(service, out, {**SET_UNLOCK, "sendBy": value})["result"]
+    assert (r["outcome"], r["reason"]) == ("refused", "unlock_expired")
+    assert backend.writes == []
+
+
+def test_the_opt_in_refusal_still_comes_before_the_deadline(eligible):
+    backend = FakeBackend([{"raw_lock_state": 1}], unlock_enabled=True)
+    service, out, _ = make_service(backend)
+    r = outcome(service, out, {**SET_UNLOCK, "sendBy": None})["result"]
+    assert r["reason"] == "unlock_not_allowed"

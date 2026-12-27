@@ -203,7 +203,7 @@ describe("requests", () => {
     await started();
     const read = client.request("list_locks", {});
     expect(() => client.request("login", { username: "u@example.invalid", password: PASSWORD })).toThrow(WorkerBusyError);
-    const cmd = client.request("set_locked", { deviceId: "d", locked: true, allowUnlock: false });
+    const cmd = client.request("set_locked", { deviceId: "d", locked: true, allowUnlock: false, unlockUnresolved: false, sendBy: null });
     expect(client.isWorkerBusy("read") && client.isWorkerBusy("command")).toBe(true);
     child().reply({ id: child().last("set_locked").id, ok: true, result: { outcome: "refused", reason: "no_contact_time", fetchSeq: 2 } });
     child().reply({ id: child().last("list_locks").id, ok: true, result: { locks: [], skipped: 0, fetchSeq: 1 } });
@@ -260,7 +260,7 @@ describe("requests", () => {
 });
 
 describe("set_locked outcomes", () => {
-  const params = { deviceId: "d", locked: true, allowUnlock: false };
+  const params = { deviceId: "d", locked: true, allowUnlock: false, unlockUnresolved: false, sendBy: null };
 
   it("a crash mid-command is an unknown outcome, settled via exit", async () => {
     await started();

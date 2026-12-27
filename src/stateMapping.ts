@@ -7,12 +7,17 @@
  * | Row | Condition                                    | Current       | Target           | Battery            |
  * |-----|----------------------------------------------|---------------|------------------|--------------------|
  * | 1   | unavailable (see `Unavailable`)              | error         | error            | error              |
- * | 2   | lockState unknown, or contact stale          | UNKNOWN       | last known (C4)  | value, else error  |
+ * | 2   | lockState unknown, contact stale, or a       | UNKNOWN       | last known (C4)  | value, else error  |
+ * |     | requested state without newer contact (G3)   |               |                  |                    |
  * | 3   | contact fresh, jammed                        | JAMMED        | last known (C4)  | value, else error  |
  * | 4   | contact fresh, locked / unlocked             | SECURED/UNSEC | equals current   | value, else error  |
  *
+ * G3: once a request was accepted, a change to the state it asked for counts
+ * only when the lock itself has been in contact since (the same command clock
+ * that confirms the request), so HomeKit and the log agree.
+ *
  * "Last known" is the last locked/unlocked value of any snapshot this
- * process applied. If there is none, the target is an error rather than an
+ * process applied, G3 reports excepted. If there is none, the target is an error rather than an
  * invented value. Cached state from a previous run is never used.
  *
  * Command overlay (M5a design §7; M5b §8.3, decision F9a). Row 1 still wins. Then:
@@ -42,7 +47,7 @@ export type Unavailable =
   | "fetch_stale"
   | "disconnected";
 
-export type Uncertain = "lock_state_unknown" | "contact_stale" | "command_outcome_unknown";
+export type Uncertain = "lock_state_unknown" | "contact_stale" | "awaiting_contact" | "command_outcome_unknown";
 export type CurrentState = "secured" | "unsecured" | "jammed" | "unknown";
 export type TargetState = "secured" | "unsecured";
 
@@ -61,6 +66,8 @@ export interface LockView {
   appliedAt: number | null;
   presence: "present" | "missing" | "homekit_mode";
   lastKnownTarget: TargetState | null;
+  /** G3, per requested state: the command clock (ms) just before that request was written. */
+  requestedAfter: Partial<Record<TargetState, number>>;
   /** The command overlay, or null when no command is in progress. */
   command: CommandOverlay | null;
 }
@@ -105,6 +112,7 @@ function evaluateAvailable(lock: LockView, global: GlobalView, now: number): Eva
   let uncertain: Uncertain | null = null;
   if (!contactFresh(s, now)) uncertain = "contact_stale";
   else if (s.lockState === "unknown") uncertain = "lock_state_unknown";
+  else if (awaitingContact(lock, s)) uncertain = "awaiting_contact";
   if (uncertain !== null) {
     return { unavailable: null, uncertain, current: "unknown", target: lock.lastKnownTarget, ...battery };
   }
@@ -165,6 +173,15 @@ export function commandClockAt(s: LockSnapshot): number | null {
   if (s.connectivityUpdatedAt === null) return null;
   const t = Date.parse(s.connectivityUpdatedAt);
   return Number.isNaN(t) ? null : t;
+}
+
+/** G3: the snapshot shows a requested state, but the lock has not been in contact since that request. */
+export function awaitingContact(lock: Pick<LockView, "requestedAfter">, s: LockSnapshot): boolean {
+  const state = reportedTarget(s);
+  const after = state === null ? undefined : lock.requestedAfter[state];
+  if (after === undefined) return false;
+  const at = commandClockAt(s);
+  return at === null || at <= after;
 }
 
 /** The locked/unlocked value a snapshot reports, for `lastKnownTarget`. */

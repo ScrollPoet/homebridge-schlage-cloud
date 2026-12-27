@@ -181,10 +181,10 @@ afterEach(async () => {
   expect(api.unregistered).toEqual([]);
   // §8.6: a lock request never allows unlock; an unlock request is sent only when configured, and then allows it.
   for (const p of helper.setLockedParams) {
-    if (p.locked) expect(p).toEqual({ deviceId: expect.any(String), locked: true, allowUnlock: false });
+    if (p.locked) expect(p).toEqual({ deviceId: expect.any(String), locked: true, allowUnlock: false, unlockUnresolved: expect.any(Boolean), sendBy: null });
     else {
       expect(unlockConfigured).toBe(true);
-      expect(p).toEqual({ deviceId: expect.any(String), locked: false, allowUnlock: true });
+      expect(p).toEqual({ deviceId: expect.any(String), locked: false, allowUnlock: true, unlockUnresolved: false, sendBy: expect.any(Number) });
     }
   }
 });
@@ -311,7 +311,7 @@ describe("HomeKit lock requests (unlock off by default)", () => {
     const before = helper.calls.length;
     expect(await write(target, C.LockTargetState.SECURED)).toEqual({ ok: true });
     await settle();
-    expect(helper.setLockedParams).toEqual([{ deviceId: ID, locked: true, allowUnlock: false }]);
+    expect(helper.setLockedParams).toEqual([{ deviceId: ID, locked: true, allowUnlock: false, unlockUnresolved: expect.any(Boolean), sendBy: null }]);
     expect(target.value).toBe(C.LockTargetState.SECURED);
     expect(current.value).toBe(C.LockCurrentState.UNSECURED); // a request never sets current
     expect(platform.commands?.pollingPaused).toBe(true);
@@ -509,7 +509,7 @@ describe("unlock opt-in (M5b, F1/F2)", () => {
     helper.setLocked = acceptFromList();
     expect(await write(target, C.LockTargetState.UNSECURED)).toEqual({ ok: true });
     await settle();
-    expect(helper.setLockedParams).toEqual([{ deviceId: ID, locked: false, allowUnlock: true }]);
+    expect(helper.setLockedParams).toEqual([{ deviceId: ID, locked: false, allowUnlock: true, unlockUnresolved: false, sendBy: expect.any(Number) }]);
     expect(current.value).toBe(C.LockCurrentState.SECURED); // a request never sets current
     helper.list = lockList({ lockState: "unlocked", lastActionKind: "remote" });
     await vi.advanceTimersByTimeAsync(3_000);
@@ -554,7 +554,7 @@ describe("unlock opt-in (M5b, F1/F2)", () => {
     expect(await write(target, C.LockTargetState.UNSECURED)).toEqual({ status: hap.HAPStatus.RESOURCE_BUSY });
     await settle();
     expect(target.value).toBe(C.LockTargetState.SECURED); // pushed back to the lock request in progress
-    expect(helper.setLockedParams).toEqual([{ deviceId: ID, locked: true, allowUnlock: false }]);
+    expect(helper.setLockedParams).toEqual([{ deviceId: ID, locked: true, allowUnlock: false, unlockUnresolved: expect.any(Boolean), sendBy: null }]);
   });
 
   it("helperLaunchArgs appends the flag only for the boolean true, and never mutates the spec", () => {
