@@ -4,9 +4,13 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-27
+
 ### Added
 
 - A warning when this computer's clock is more than 2 minutes off, since a wrong clock makes locks look out of contact. A failed sign-in that a wrong clock can cause now says so too. Nothing is corrected automatically, and no safety check changes.
+- For the project: a [security response runbook](docs/security-response.md) that says how reports are handled and how soon, and a [release checklist](docs/releasing.md).
+- For the project: CI now also runs the plugin's real first start on Linux x86_64, Linux ARM64 and macOS Apple silicon, checks the README's log quotes and supported-lock table against the code, and checks that version numbers agree and that private vulnerability reporting is on. Dependabot proposes updates for npm packages and GitHub Actions.
 
 ### Changed
 
