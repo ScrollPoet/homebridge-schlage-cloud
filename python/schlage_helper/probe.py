@@ -24,8 +24,8 @@ Credentials
     without a terminal.
 
 Read-only
-    The probe logs in once and calls ``Schlage.locks()`` (one ``GET devices``
-    per read, access codes not requested). A guard installed before login
+    The probe logs in once and reads all locks (one ``GET devices`` per
+    read, access codes not requested). A guard installed before login
     refuses, before any network I/O, every Schlage API request that is not
     ``GET devices``, and every lock method that writes or reads access codes.
     The backend's ``write_locked`` is never called.
@@ -318,7 +318,7 @@ def install_guard(counters: Counters) -> None:
 def token_lifetime(backend: PyschlageBackend) -> dict[str, Any]:
     """exp - iat of the access token, in seconds. The token itself never leaves."""
     try:
-        token = backend._api._auth.cognito.access_token  # type: ignore[union-attr]
+        token = backend._auth.cognito.access_token  # type: ignore[union-attr]
         payload = token.split(".")[1]
         claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
         exp, iat = int(claims["exp"]), int(claims["iat"])
@@ -490,7 +490,7 @@ def read_once(backend: PyschlageBackend, seq: int, tracker: Tracker, first: bool
     started = time.monotonic()
     if counters is not None:
         counters.server_date = None
-    locks = backend.fetch_locks()
+    locks = backend.fetch_locks().locks
     fetched = utc_now()
     duration = round(time.monotonic() - started, 3)
     records = [lock_record(lock, fetched, seq, tracker) for lock in locks]

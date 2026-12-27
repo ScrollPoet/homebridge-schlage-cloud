@@ -10,6 +10,7 @@
  * | entry that is not a lock                  | skipped                                                    |
  * | known lock present                        | snapshot applied (through FetchOrder), lastSeenAt updated  |
  * | known lock missing from a non-empty list  | unavailable at once                                        |
+ * | the same, but the list has a bad record   | nothing changes; freshness decays: it may be that record   |
  * | known lock switched to HomeKit mode       | same as missing                                            |
  * | missing ≥ 24 h by lastSeenAt              | warning with removal instructions, again every 24 h        |
  *
@@ -127,7 +128,7 @@ export class Discovery {
 
     if (result.skipped !== this.lastSkipped) {
       this.lastSkipped = result.skipped;
-      if (result.skipped > 0) log.warn(`The Schlage cloud listed ${result.skipped} lock(s) without a device id; they are skipped.`);
+      if (result.skipped > 0) log.warn(`The Schlage cloud listed ${result.skipped} lock(s) with incomplete data; they are skipped.`);
     }
 
     if (result.locks.length === 0) {
@@ -197,6 +198,9 @@ export class Discovery {
       }
     }
 
+    // A record the helper could not read may be a known lock: no lock is judged
+    // missing by such a list. It shows No Response once its data is too old.
+    if (result.skipped > 0) return out;
     for (const rec of this.records.values()) {
       if (listed.has(rec.deviceId)) continue;
       if (!this.opts.fetchOrder().accept(generation, rec.deviceId, result.fetchSeq)) continue;

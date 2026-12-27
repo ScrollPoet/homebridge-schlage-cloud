@@ -42,7 +42,7 @@ from datetime import datetime, timezone
 from typing import IO, Any
 
 from . import __version__
-from .backend import Backend, CommandsDisabledError, UnlockDisabledError
+from .backend import Backend, CommandsDisabledError, FetchResult, UnlockDisabledError
 from .errors import ErrorInfo, Kind, Phase, classify, protocol_error
 from .mapping import build_snapshot, build_snapshots
 from .policy import RefusalReason, command_refusal, unlock_expired
@@ -231,16 +231,18 @@ class Service:
             return None
         return self._fail(req, ErrorInfo(Kind.BACKEND_UNAVAILABLE), **extra)
 
-    def _fetch(self) -> tuple[list[object], int, str]:
+    def _fetch(self) -> tuple[FetchResult, int, str]:
         # Numbered at the start: a slow read must not outrank one sent after it.
         with self._seq_mu:
             self._seq += 1
             seq = self._seq
-        locks = self._backend.fetch_locks()
+        fetched = self._backend.fetch_locks()
         fetched_at = iso(self._clock())
-        for lock in locks:
+        for lock in fetched.locks:
             self._redactor.add_secret(getattr(lock, "device_id", None))
-        return locks, seq, fetched_at
+        for exc_type in fetched.unreadable:
+            self.log("debug", "record_unreadable", excType=exc_type)
+        return fetched, seq, fetched_at
 
     def _login(self, req: Request) -> str:
         username, password = req.params["username"], req.params["password"]
@@ -260,10 +262,11 @@ class Service:
         if (unavailable := self._unavailable(req)) is not None:
             return unavailable
         try:
-            locks, seq, fetched_at = self._fetch()
+            fetched, seq, fetched_at = self._fetch()
         except Exception as exc:  # noqa: BLE001
             return self._fail(req, classify(exc, Phase.READ))
-        snapshots, skipped = build_snapshots(locks, fetched_at=fetched_at, fetch_seq=seq)
+        snapshots, skipped = build_snapshots(fetched.locks, fetched_at=fetched_at, fetch_seq=seq)
+        skipped += len(fetched.unreadable)
         return encode_ok(req.id, {"locks": snapshots, "skipped": skipped, "fetchSeq": seq})
 
     def _set_locked(self, req: Request) -> str:
@@ -275,7 +278,8 @@ class Service:
         if (unavailable := self._unavailable(req, writeAttempted=False)) is not None:
             return unavailable
         try:
-            locks, seq, fetched_at = self._fetch()
+            fetched, seq, fetched_at = self._fetch()
+            locks = fetched.locks
             target = next((lock for lock in locks if getattr(lock, "device_id", None) == device_id), None)
             if target is None:
                 return encode_ok(req.id, {"outcome": OUTCOME_REFUSED, "reason": REFUSED_MISSING, "fetchSeq": seq})

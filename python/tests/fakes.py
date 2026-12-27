@@ -247,7 +247,8 @@ SPEC_OPTIONS = frozenset({"raw_lock_state", "deep_query_minutes", "last_talked",
 
 class FakeBackend:
     """Synthetic cloud backend. Builds fresh FakeLock objects on every read,
-    like pyschlage's ``Schlage.locks()``.
+    like ``PyschlageBackend.fetch_locks()``. ``unreadable`` adds records that
+    could not be read, by exception class name.
 
     By default each lock reports contact the way the M2b and door-experiment
     reads showed: ``connectivityUpdated`` only, no ``lastTalkedTime``. The
@@ -297,6 +298,7 @@ class FakeBackend:
         fetch_error: BaseException | None = None,
         write_error: BaseException | None = None,
         unlock_enabled: bool = False,
+        unreadable: tuple[str, ...] = (),
     ) -> None:
         self.specs = [dict(s) for s in (specs or [{}])]
         for spec in self.specs:
@@ -313,6 +315,7 @@ class FakeBackend:
         self.fetch_error = fetch_error
         self.write_error = write_error
         self.unlock_enabled = unlock_enabled is True
+        self.unreadable = unreadable
         self.never = threading.Event()
         self.events: list[tuple[str, str]] = []
         self.writes: list[tuple[str, bool]] = []
@@ -337,7 +340,9 @@ class FakeBackend:
             raise raise_from(NotAuthorizedError(f"{PLANTED_SECRET} {password}"),
                              cognito_client_error("NotAuthorizedException"))
 
-    def fetch_locks(self) -> list[object]:
+    def fetch_locks(self) -> Any:
+        from schlage_helper.backend import FetchResult
+
         on_read_worker = threading.current_thread().name == "read-worker"
         if self.print_on_fetch:
             print("BACKEND-PRINT-MARKER")
@@ -367,7 +372,7 @@ class FakeBackend:
                     values.setdefault("lock_state_metadata", FakeLockStateMetadata(state["action"]))
                 locks.append(make_lock(state["raw"], **values))
         self._record("fetch_returned")
-        return locks
+        return FetchResult(locks, self.unreadable)
 
     @staticmethod
     def _apply_due(state: dict[str, Any], now: datetime) -> None:

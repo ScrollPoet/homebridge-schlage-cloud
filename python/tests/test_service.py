@@ -4,16 +4,20 @@ from __future__ import annotations
 
 import io
 import json
+import sys
 import threading
 import time
+import types
 
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from fakes import PLANTED, PLANTED_PASSWORD, SYNTHETIC_DEVICE_ID, FakeBackend, UnknownError
+from fakes import (
+    PLANTED, PLANTED_EMAIL, PLANTED_PASSWORD, PLANTED_SECRET, SYNTHETIC_DEVICE_ID, FakeBackend, UnknownError, make_lock,
+)
 
 from schlage_helper import policy
-from schlage_helper.backend import UnavailableBackend
+from schlage_helper.backend import PyschlageBackend, UnavailableBackend
 from schlage_helper.errors import MESSAGES, Kind
 from schlage_helper.redact import log_id
 from schlage_helper.service import Service
@@ -225,6 +229,44 @@ def test_list_locks_reports_each_locks_own_threshold():
     send(service, {"id": 1, "method": "list_locks"})
     locks = out.wait(1)[0]["result"]["locks"]
     assert [s["contactStaleAfterS"] for s in locks] == [7320, 1920, 7200]
+
+
+def test_both_kinds_of_bad_record_are_counted_as_skipped():
+    backend = FakeBackend([{}, {"device_id": ""}], unreadable=("KeyError", "TypeError"))
+    service, out, _ = make_service(backend)
+    send(service, {"id": 1, "method": "list_locks"})
+    result = out.wait(1)[0]["result"]
+    assert [lock["deviceId"] for lock in result["locks"]] == [SYNTHETIC_DEVICE_ID]
+    assert result["skipped"] == 3
+
+
+def test_no_content_of_a_bad_record_reaches_output_or_log(monkeypatch):
+    # The real backend, over stand-ins for the parts of pyschlage it uses.
+    class Lock:
+        @staticmethod
+        def from_json(auth, record):
+            if record != "good":
+                raise ValueError(f"cannot read {record!r}")
+            return make_lock()
+
+    response = types.SimpleNamespace(json=lambda: ["good", {"name": PLANTED_SECRET, "users": [PLANTED_EMAIL]}])
+    for name, content in {
+        "pyschlage": {"request": types.SimpleNamespace(get_locks=lambda: "get")},
+        "pyschlage.common": {"send": lambda auth, req: response},
+        "pyschlage.lock": {"Lock": Lock},
+    }.items():
+        module = types.ModuleType(name)
+        vars(module).update(content)
+        monkeypatch.setitem(sys.modules, name, module)
+    backend = PyschlageBackend("0.0.0")
+    backend._auth = object()
+    service, out, log = make_service(backend)
+    send(service, {"id": 1, "method": "list_locks"})
+    result = out.wait(1)[0]["result"]
+    assert (len(result["locks"]), result["skipped"]) == (1, 1)
+    assert [r["excType"] for r in log.wait(1) if r["event"] == "record_unreadable"] == ["ValueError"]
+    for planted in PLANTED:
+        assert planted not in out.text() and planted not in log.text()
 
 
 def test_refused_when_missing_from_list(eligible):

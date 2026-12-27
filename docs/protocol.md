@@ -11,8 +11,8 @@ The Node plugin and the Python helper talk over the helper's standard streams.
 **Status:** M1 implements the whole helper (`python/schlage_helper/`): parsing, encoding, snapshot mapping, device-type policy, error classification, redaction, the stdin loop, the read and command workers, and `fetchSeq`.
 
 **Backends.** When pyschlage is installed and imports cleanly, `hello` reports `"backend": "available"` and the helper uses a thin adapter over pyschlage's synchronous API:
-- `login` runs `Auth(username, password)`, then `authenticate()`, then creates a new `Schlage` client.
-- `list_locks` makes one `Schlage.locks()` call, without access codes.
+- `login` runs `Auth(username, password)`, then `authenticate()`.
+- `list_locks` sends the one request `Schlage.locks()` sends, without access codes, and builds a `Lock` from each record on its own. A record that cannot be read is counted in `skipped`, and only the exception's class name is logged. If every record is unreadable, the request fails.
 
 Otherwise `hello` reports `"unavailable"` and every cloud method answers `backend_unavailable`.
 
@@ -140,7 +140,7 @@ Each snapshot is built from a pyschlage `Lock` object and its allowlisted `get_d
 
 | Field | Type / values | Source |
 | --- | --- | --- |
-| `deviceId` | string | `Lock.device_id` (required; locks without one are skipped and counted) |
+| `deviceId` | string | `Lock.device_id` (required; a lock without one is counted in `skipped`) |
 | `name` | string, ≤200 chars | `Lock.name` |
 | `modelName` | string, ≤64 | `Lock.model_name` |
 | `deviceType` | string, ≤64 | `Lock.device_type` (the devicetypeId) |

@@ -1,6 +1,6 @@
 """PyschlageBackend against the real pyschlage package, with the network
-blocked. pyschlage's Auth and Schlage are replaced by recorders wherever a
-call would reach the cloud; nothing logs in or sends a request."""
+blocked. Signing in is replaced by a recorder and the HTTP transport by canned
+replies; nothing logs in or sends a request."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 import pyschlage
 import pytest
 from conftest import locked_pyschlage_version
-from fakes import PLANTED, PLANTED_EMAIL, PLANTED_PASSWORD, SYNTHETIC_DEVICE_ID, diagnostics, make_lock
+from fakes import PLANTED, PLANTED_EMAIL, PLANTED_PASSWORD, SYNTHETIC_DEVICE_ID
 from pyschlage._version import __version__ as pyschlage_runtime_version
 from pyschlage.exceptions import NotAuthenticatedError, NotAuthorizedError
 
@@ -23,41 +23,110 @@ from schlage_helper.backend import CommandsDisabledError, PyschlageBackend, Unlo
 from schlage_helper.service import Service
 
 
-class Recorder:
-    """Stands in for pyschlage.Auth and pyschlage.Schlage."""
+def synthetic_lock_json(lock_state: int, **overrides) -> dict:
+    """A minimal lock document in the cloud's shape. Every value is invented."""
+    return {
+        "deviceId": SYNTHETIC_DEVICE_ID,
+        "name": "Synthetic Front Door",
+        "modelName": "BE000XX0 000",
+        "devicetypeId": "be489wifi",
+        "connected": True,
+        "connectivityUpdated": "2026-12-12T19:59:00.000Z",
+        "lastUpdated": "2026-12-12T19:59:00.000Z",
+        "CAT": PLANTED[0],
+        "users": [],
+        "attributes": {
+            "lockState": lock_state,
+            "batteryLevel": 87,
+            "mainFirmwareVersion": "10.00.00000000",
+            "periodicDeepQueryTimeSetting": 60,
+            "lockStateMetadata": {"actionType": "thumbTurn", "UUID": None, "name": None},
+        },
+        **overrides,
+    }
 
-    def __init__(self, locks=(), fail_auth: BaseException | None = None):
-        self.calls: list[tuple] = []
+
+def fresh_lock_json(lock_state: int) -> dict:
+    """The same, last in contact 30 s ago."""
+    at = (datetime.now(timezone.utc) - timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    return synthetic_lock_json(lock_state, connectivityUpdated=at, lastUpdated=at)
+
+
+class Transport:
+    """Replaces requests.request inside pyschlage.auth: records every call and
+    answers a read with ``locks`` and a write with ``reply``. Nothing reaches a
+    socket (and the network block would refuse it if it did)."""
+
+    def __init__(self, reply: dict, status: int = 200, locks=()):
+        self.calls: list[dict] = []
+        self.reply = reply
+        self.status = status
         self.locks = list(locks)
-        self.fail_auth = fail_auth
+
+    def __call__(self, method, url, **kwargs):
+        import requests
+
+        self.calls.append({"method": method, "url": url, **kwargs})
+        resp = requests.Response()
+        resp.status_code = self.status
+        resp._content = json.dumps(self.locks if method == "get" else self.reply).encode()
+        resp.headers["Content-Type"] = "application/json"
+        resp.url = url
+        return resp
+
+    @property
+    def writes(self) -> list[dict]:
+        return [call for call in self.calls if call["method"] != "get"]
+
+
+def use_transport(monkeypatch, **kwargs) -> Transport:
+    """The reply to a write plants an echo: a JAMMED state that the lock never
+    reported to a read."""
+    import pyschlage.auth
+
+    transport = Transport(reply=synthetic_lock_json(lock_state=2), **kwargs)
+    monkeypatch.setattr(pyschlage.auth.requests, "request", transport)
+    return transport
+
+
+class Recorder:
+    """Records sign-ins on a real pyschlage.Auth, whose ``authenticate`` does nothing."""
+
+    def __init__(self):
+        self.calls: list[tuple] = []
+        self.fail_auth: BaseException | None = None
         rec = self
 
-        class Auth:
+        class Auth(pyschlage.Auth):
             def __init__(self, username, password):
                 rec.calls.append(("Auth", username == PLANTED_EMAIL, password == PLANTED_PASSWORD))
+                super().__init__(username, password)
 
             def authenticate(self):
                 rec.calls.append(("authenticate",))
                 if rec.fail_auth is not None:
                     raise rec.fail_auth
 
-        class Schlage:
-            def __init__(self, auth):
-                rec.calls.append(("Schlage", isinstance(auth, Auth)))
-
-            def locks(self, *args, **kwargs):
-                rec.calls.append(("locks", args, kwargs))
-                return list(rec.locks)
-
-        self.Auth, self.Schlage = Auth, Schlage
+        self.Auth = Auth
 
 
 @pytest.fixture
 def recorder(monkeypatch):
-    rec = Recorder(locks=[make_lock(0, device_type="be489wifi")])
+    rec = Recorder()
     monkeypatch.setattr(pyschlage, "Auth", rec.Auth)
-    monkeypatch.setattr(pyschlage, "Schlage", rec.Schlage)
     return rec
+
+
+@pytest.fixture
+def cloud(monkeypatch, recorder):
+    """A backend's whole cloud: sign-in recorded, one lock listed."""
+    return use_transport(monkeypatch, locks=[synthetic_lock_json(lock_state=0)])
+
+
+def signed_in(**kwargs) -> PyschlageBackend:
+    backend = PyschlageBackend("x", **kwargs)
+    backend.login(PLANTED_EMAIL, PLANTED_PASSWORD)
+    return backend
 
 
 def test_load_backend_is_real_and_reports_the_locked_version():
@@ -87,10 +156,10 @@ def test_constructing_a_real_auth_makes_no_network_call():
     assert auth.cognito.client.meta.region_name == "us-west-2"
 
 
-def test_login_is_auth_then_authenticate_then_schlage(recorder):
+def test_login_is_auth_then_authenticate(recorder):
     backend = PyschlageBackend("x")
     backend.login(PLANTED_EMAIL, PLANTED_PASSWORD)
-    assert recorder.calls == [("Auth", True, True), ("authenticate",), ("Schlage", True)]
+    assert recorder.calls == [("Auth", True, True), ("authenticate",)]
 
 
 def test_fetch_before_login_raises_not_authenticated(recorder):
@@ -99,21 +168,74 @@ def test_fetch_before_login_raises_not_authenticated(recorder):
     assert recorder.calls == []
 
 
-def test_fetch_is_one_locks_call_without_access_codes(recorder):
-    backend = PyschlageBackend("x")
-    backend.login(PLANTED_EMAIL, PLANTED_PASSWORD)
-    locks = backend.fetch_locks()
-    assert len(locks) == 1
-    assert recorder.calls[-1] == ("locks", (), {})  # include_access_codes left at its False default
+def test_fetch_is_one_request_without_access_codes(cloud):
+    assert len(signed_in().fetch_locks().locks) == 1
+    assert [(c["method"], c["url"].rsplit("/", 1)[1], c["params"]) for c in cloud.calls] == [
+        ("get", "devices", {"archetype": "lock"})]
 
 
-def test_failed_relogin_keeps_the_previous_client(recorder):
-    backend = PyschlageBackend("x")
-    backend.login(PLANTED_EMAIL, PLANTED_PASSWORD)
+def test_failed_relogin_keeps_the_previous_session(cloud, recorder):
+    backend = signed_in()
     recorder.fail_auth = NotAuthorizedError("rejected")
     with pytest.raises(NotAuthorizedError):
         backend.login(PLANTED_EMAIL, PLANTED_PASSWORD)
-    assert len(backend.fetch_locks()) == 1
+    assert len(backend.fetch_locks().locks) == 1
+
+
+# ---- One bad record must not hide the others (finding 11) ----
+
+BAD_ID = "00000000-0000-4000-8000-00000000bad1"
+
+
+def bad_record(shape: str) -> dict:
+    record = synthetic_lock_json(lock_state=0, deviceId=BAD_ID)
+    if shape == "lockStateMetadata":
+        record["attributes"]["lockStateMetadata"] = None
+    else:
+        del record[shape]
+    return record
+
+
+@pytest.mark.parametrize("shape", ["name", "deviceId", "devicetypeId", "attributes", "lockStateMetadata"])
+def test_a_bad_record_keeps_the_good_locks(cloud, shape):
+    good = "00000000-0000-4000-8000-00000000b002"
+    cloud.locks = [synthetic_lock_json(1), bad_record(shape), synthetic_lock_json(0, deviceId=good)]
+    # pyschlage itself loses all of them; if this stops, our own loop can go.
+    backend = signed_in()
+    with pytest.raises((KeyError, TypeError, AttributeError)):
+        pyschlage.Schlage(backend._auth).locks()
+    fetched = backend.fetch_locks()
+    assert [lock.device_id for lock in fetched.locks] == [SYNTHETIC_DEVICE_ID, good]
+    assert len(fetched.unreadable) == 1 and fetched.unreadable[0].isidentifier()
+
+
+def test_the_read_fails_if_every_record_is_bad(cloud):
+    cloud.locks = [bad_record("name"), bad_record("attributes")]
+    with pytest.raises(KeyError):
+        signed_in().fetch_locks()
+
+
+def test_good_records_match_schlage_locks_exactly(cloud):
+    cloud.locks = [synthetic_lock_json(1), synthetic_lock_json(0, deviceId=BAD_ID, devicetypeId="be499wifi2")]
+    backend = signed_in()
+    ours, theirs = backend.fetch_locks(), pyschlage.Schlage(backend._auth).locks()
+    assert ours.unreadable == ()
+    assert ours.locks == theirs and [type(lock) for lock in ours.locks] == [type(lock) for lock in theirs]
+    assert [lock.get_diagnostics() for lock in ours.locks] == [lock.get_diagnostics() for lock in theirs]
+    # The same request, too.
+    first, second = ({k: v for k, v in c.items() if k != "auth"} for c in cloud.calls)
+    assert first == second
+
+
+def test_a_command_to_a_bad_lock_writes_nothing(cloud):
+    cloud.locks = [synthetic_lock_json(1), bad_record("name")]
+    out, log = Capture(), Capture()
+    service = Service(signed_in(), out, log)
+    service.handle_line(json.dumps({"id": 1, "method": "set_locked", "params": {
+        "deviceId": BAD_ID, "locked": True, "allowUnlock": False, "unlockUnresolved": False, "sendBy": None}}).encode())
+    result = out.wait(1)[0]["result"]
+    assert (result["outcome"], result["reason"]) == ("refused", "missing_from_list")
+    assert cloud.writes == []
 
 
 class TouchLock:
@@ -217,60 +339,13 @@ def test_load_backend_passes_the_flag(flag, expected):
 
 # ---- The real pyschlage write path, transport recorded, network blocked ----
 
-def synthetic_lock_json(lock_state: int) -> dict:
-    """A minimal lock document in the cloud's shape. Every value is invented."""
-    return {
-        "deviceId": SYNTHETIC_DEVICE_ID,
-        "name": "Synthetic Front Door",
-        "modelName": "BE000XX0 000",
-        "devicetypeId": "be489wifi",
-        "connected": True,
-        "connectivityUpdated": "2026-12-12T19:59:00.000Z",
-        "lastUpdated": "2026-12-12T19:59:00.000Z",
-        "CAT": PLANTED[0],
-        "users": [],
-        "attributes": {
-            "lockState": lock_state,
-            "batteryLevel": 87,
-            "mainFirmwareVersion": "10.00.00000000",
-            "periodicDeepQueryTimeSetting": 60,
-            "lockStateMetadata": {"actionType": "thumbTurn", "UUID": None, "name": None},
-        },
-    }
-
-
-class Transport:
-    """Replaces requests.request inside pyschlage.auth: records every call and
-    answers with a canned reply. Nothing reaches a socket (and the network
-    block would refuse it if it did)."""
-
-    def __init__(self, reply: dict, status: int = 200):
-        self.calls: list[dict] = []
-        self.reply = reply
-        self.status = status
-
-    def __call__(self, method, url, **kwargs):
-        import requests
-
-        self.calls.append({"method": method, "url": url, **kwargs})
-        resp = requests.Response()
-        resp.status_code = self.status
-        resp._content = json.dumps(self.reply).encode()
-        resp.headers["Content-Type"] = "application/json"
-        resp.url = url
-        return resp
-
-
 @pytest.fixture
 def real_lock(monkeypatch):
     """A real pyschlage Lock on a real (never authenticated) Auth, with the
-    HTTP transport replaced. The reply plants an echo: a JAMMED state that
-    the lock never reported to a read."""
-    import pyschlage.auth
+    HTTP transport replaced."""
     from pyschlage.lock import Lock
 
-    transport = Transport(reply=synthetic_lock_json(lock_state=2))
-    monkeypatch.setattr(pyschlage.auth.requests, "request", transport)
+    transport = use_transport(monkeypatch)
     auth = pyschlage.Auth(PLANTED_EMAIL, PLANTED_PASSWORD)
     lock = Lock.from_json(auth, synthetic_lock_json(lock_state=0))
     return lock, transport
@@ -315,11 +390,9 @@ def test_real_lock_failure_is_not_retried(real_lock):
 @pytest.fixture
 def real_locked_lock(monkeypatch):
     """As ``real_lock``, but the lock starts locked (for unlock)."""
-    import pyschlage.auth
     from pyschlage.lock import Lock
 
-    transport = Transport(reply=synthetic_lock_json(lock_state=2))
-    monkeypatch.setattr(pyschlage.auth.requests, "request", transport)
+    transport = use_transport(monkeypatch)
     auth = pyschlage.Auth(PLANTED_EMAIL, PLANTED_PASSWORD)
     lock = Lock.from_json(auth, synthetic_lock_json(lock_state=1))
     return lock, transport
@@ -365,9 +438,7 @@ def test_real_non_bool_locked_sends_nothing(real_locked_lock):
     assert transport.calls == []
 
 
-def test_service_discards_the_put_reply(real_lock, recorder, monkeypatch):
-    lock, transport = real_lock
-    recorder.locks = [lock]
+def test_service_discards_the_put_reply(cloud):
     out, log = Capture(), Capture()
     service = Service(load_backend(), out, log, clock=lambda: datetime(2026, 12, 12, 20, 0, tzinfo=timezone.utc))
     service.handle_line(json.dumps({"id": 1, "method": "login", "params": {
@@ -379,7 +450,7 @@ def test_service_discards_the_put_reply(real_lock, recorder, monkeypatch):
     assert resp["id"] == 2 and resp["result"]["outcome"] == "accepted", resp
     assert resp["result"]["preSnapshot"]["lockState"] == "unlocked"
     assert resp["result"]["preConnectivityUpdatedAt"] == "2026-12-12T19:59:00.000000Z"
-    assert [c["method"] for c in transport.calls] == ["put"]
+    assert [c["method"] for c in cloud.writes] == ["put"]
     time.sleep(0.05)
     assert "jammed" not in out.text and "jammed" not in log.text
     for planted in PLANTED:
@@ -405,14 +476,12 @@ class Capture(io.TextIOBase):
             return list(self.lines)
 
 
-def test_service_with_real_backend_locks_and_refuses_unlock(recorder, monkeypatch):
+def test_service_with_real_backend_locks_and_refuses_unlock(cloud, monkeypatch):
     # The M2b owner read, synthetically: allowlisted be489wifi, connected, no
     # opMode, contact only from connectivityUpdated (no lastTalkedTime).
     assert policy.COMMAND_ALLOWLIST == frozenset(
         {"be489wifi", "be489wifi2", "be499wifi2", "be889wifi", "be459wifi"})
-    fresh = (datetime.now(timezone.utc) - timedelta(seconds=30)).isoformat()
-    recorder.locks = [make_lock(0, device_type="be489wifi", operating_mode=None,
-                                diagnostics=diagnostics(None, fresh, deep_query_minutes=60))]
+    cloud.locks = [fresh_lock_json(lock_state=0)]
     writes = []
     monkeypatch.setattr(backend_mod.PyschlageBackend, "write_locked",
                         lambda self, lock, locked, *, allow_unlock: writes.append(locked))
@@ -441,14 +510,8 @@ def test_service_with_real_backend_locks_and_refuses_unlock(recorder, monkeypatc
         assert planted not in out.text and planted not in log.text
 
 
-def test_opted_in_service_with_real_backend_unlocks_once(real_locked_lock, recorder):
-    lock, transport = real_locked_lock
-    fresh = (datetime.now(timezone.utc) - timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
-    doc = synthetic_lock_json(lock_state=1)
-    doc["connectivityUpdated"] = doc["lastUpdated"] = fresh
-    from pyschlage.lock import Lock
-    lock = Lock.from_json(lock._auth, doc)
-    recorder.locks = [lock]
+def test_opted_in_service_with_real_backend_unlocks_once(cloud):
+    cloud.locks = [fresh_lock_json(lock_state=1)]
     out, log = Capture(), Capture()
     service = Service(load_backend(unlock_enabled=True), out, log, unlock_enabled=True)
     service.handle_line(json.dumps({"id": 1, "method": "login", "params": {
@@ -460,7 +523,7 @@ def test_opted_in_service_with_real_backend_unlocks_once(real_locked_lock, recor
     resp = out.wait(2)[1]
     assert resp["result"]["outcome"] == "accepted", resp
     assert resp["result"]["preSnapshot"]["lockState"] == "locked"
-    assert [(c["method"], c["json"]) for c in transport.calls] == [("put", {"attributes": {"lockState": 0}})]
+    assert [(c["method"], c["json"]) for c in cloud.writes] == [("put", {"attributes": {"lockState": 0}})]
     time.sleep(0.05)
     assert "jammed" not in out.text and "jammed" not in log.text
     for planted in PLANTED:
@@ -469,13 +532,8 @@ def test_opted_in_service_with_real_backend_unlocks_once(real_locked_lock, recor
 
 @pytest.mark.parametrize(("service_flag", "backend_flag"), [(False, True), (True, False), (False, False)])
 def test_service_with_real_backend_refuses_unlock_unless_both_layers_opt_in(
-        real_locked_lock, recorder, service_flag, backend_flag):
-    lock, transport = real_locked_lock
-    fresh = (datetime.now(timezone.utc) - timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
-    doc = synthetic_lock_json(lock_state=1)
-    doc["connectivityUpdated"] = doc["lastUpdated"] = fresh
-    from pyschlage.lock import Lock
-    recorder.locks = [Lock.from_json(lock._auth, doc)]
+        cloud, service_flag, backend_flag):
+    cloud.locks = [fresh_lock_json(lock_state=1)]
     out, log = Capture(), Capture()
     service = Service(load_backend(unlock_enabled=backend_flag), out, log, unlock_enabled=service_flag)
     service.handle_line(json.dumps({"id": 1, "method": "login", "params": {
@@ -486,4 +544,4 @@ def test_service_with_real_backend_refuses_unlock_unless_both_layers_opt_in(
         "unlockUnresolved": False, "sendBy": int(time.time() * 1000) + 4000}}).encode())
     resp = out.wait(2)[1]
     assert (resp["result"]["outcome"], resp["result"]["reason"]) == ("refused", "unlock_not_allowed")
-    assert transport.calls == []
+    assert cloud.writes == []

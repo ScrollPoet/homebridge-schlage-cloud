@@ -17,6 +17,7 @@ import pyschlage.lock
 import pycognito
 
 from schlage_helper import probe
+from schlage_helper.backend import FetchResult
 
 PLANTED_DEVICE_ID = "0c7d3f2e-9a51-4b8e-b6d4-5e1f2a3b4c5d"
 PLANTED_NAME = "Plantedfrontdoorname"
@@ -164,7 +165,7 @@ class FakeBackend:
 
     def fetch_locks(self):
         self.reads += 1
-        return [pyschlage.lock.Lock.from_json(None, synthetic_lock_json())]
+        return FetchResult([pyschlage.lock.Lock.from_json(None, synthetic_lock_json())])
 
 
 def test_main_end_to_end_output_is_clean(tmp_path, monkeypatch, capsys, guarded):

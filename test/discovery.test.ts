@@ -267,10 +267,23 @@ describe("restored accessories", () => {
 });
 
 describe("skipped count", () => {
-  it("warns when the count of id-less entries changes to non-zero", () => {
+  it("warns when the count of bad records changes to non-zero", () => {
     d.applyList({ ...list({ deviceId: ID_A }), skipped: 2 }, 1);
     d.applyList({ ...list({ deviceId: ID_A }), skipped: 2 }, 1);
-    expect(log.at("warn")).toEqual(["The Schlage cloud listed 2 lock(s) without a device id; they are skipped."]);
+    expect(log.at("warn")).toEqual(["The Schlage cloud listed 2 lock(s) with incomplete data; they are skipped."]);
+  });
+
+  it("while a record was skipped, no known lock is judged missing or gets the 24-hour warning", () => {
+    d.applyList(list({ deviceId: ID_A }, { deviceId: ID_B }), 1);
+    for (let hour = 0; hour < 50; hour++) {
+      now += HOUR;
+      d.applyList({ ...list({ deviceId: ID_B }), skipped: 1 }, 1);
+    }
+    expect(d.get(ID_A)).toMatchObject({ presence: "present", appliedAt: T0 }); // its data ages out instead
+    expect(log.at("warn")).toEqual(["The Schlage cloud listed 1 lock(s) with incomplete data; they are skipped."]);
+    // Once every record is readable again, absence counts.
+    d.applyList(list({ deviceId: ID_B }), 1);
+    expect(d.get(ID_A)?.presence).toBe("missing");
   });
 });
 
