@@ -14,7 +14,7 @@ import { PythonEnvError, storagePaths, type EnsureOptions, type PythonEnvironmen
 import { accessoryUuidSeed, logId, serialNumber } from "../src/ids.js";
 import { helperLaunchArgs, SchlagePlatform, UNLOCK_FLAG, type PlatformHelper } from "../src/platform.js";
 import { HELLO, SYNTHETIC_DEVICE_ID } from "./support/fixtures.js";
-import { asPlatformAccessory, FakeApi, FakePlatformAccessory, hap, NO_RESPONSE, read, write } from "./support/fakeHomebridge.js";
+import { asPlatformAccessory, events, FakeApi, FakePlatformAccessory, hap, NO_RESPONSE, read, write } from "./support/fakeHomebridge.js";
 import { RecordingLogger } from "./support/logger.js";
 import { makeScratchDir } from "./support/scratch.js";
 import { isoAt, snap } from "./support/snapshots.js";
@@ -394,6 +394,21 @@ describe("availability", () => {
     await settle();
     expect(helper.calls.filter((m) => m === "login")).toHaveLength(2);
     expect(await read(current)).toEqual({ value: C.LockCurrentState.SECURED });
+  });
+
+  it("subscribers get an event for the loss and for the return to the same state; reads in between fail (GHSA-7gfh finding 6)", async () => {
+    const acc = await startedWithOneLock();
+    const current = lockService(acc).getCharacteristic(C.LockCurrentState);
+    const sent = events(current);
+    helper.crash();
+    await settle();
+    expect(sent).toEqual([C.LockCurrentState.UNKNOWN]);
+    expect(await read(current)).toEqual(NO_RESPONSE);
+    helper.start();
+    await settle();
+    expect(sent).toEqual([C.LockCurrentState.UNKNOWN, C.LockCurrentState.SECURED]);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(sent).toHaveLength(2); // unchanged reads send nothing
   });
 
   it("goes No Response when reads fail for longer than the fetch-stale window", async () => {

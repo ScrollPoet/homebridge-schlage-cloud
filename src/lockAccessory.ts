@@ -7,7 +7,9 @@
  *   SERVICE_COMMUNICATION_FAILURE, which HomeKit shows as No Response.
  * - Changes are pushed with `updateCharacteristic`: the value, or a
  *   `HapStatusError` when a characteristic becomes unavailable. Unchanged
- *   answers are not pushed again.
+ *   answers are not pushed again. HAP-NodeJS sends subscribers no event for an
+ *   error, so losing a lock is announced as LockCurrentState UNKNOWN, and its
+ *   return always as an event. A read in between still gets the error.
  * - Writes to `LockTargetState` go to the command controller. Its
  *   `CommandError` becomes the matching HAP status (`busy` is
  *   RESOURCE_BUSY: "try again", F11); after a refusal, and whenever a
@@ -179,8 +181,13 @@ export class LockAccessory {
 
   private push(service: Service, type: CharType, value: Answer<number>): void {
     const key: CharacteristicValue | "error" = value === null ? "error" : value;
-    if (this.pushed.get(type.UUID) === key) return;
+    const previous = this.pushed.get(type.UUID);
+    if (previous === key) return;
     this.pushed.set(type.UUID, key);
+    const Current = this.api.hap.Characteristic.LockCurrentState;
+    if (type.UUID === Current.UUID && (value === null || previous === "error")) {
+      service.getCharacteristic(type).sendEventNotification(value ?? Current.UNKNOWN);
+    }
     if (value === null) service.updateCharacteristic(type, this.unavailableError());
     else service.updateCharacteristic(type, value);
   }
