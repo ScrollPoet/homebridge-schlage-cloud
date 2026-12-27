@@ -4,6 +4,8 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-27
+
 ### Added
 
 - Lock and unlock commands for Encode BE489WB locks that report the `be489wifi2` device type, based on a user report (issue #2). Read support is unchanged.
