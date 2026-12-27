@@ -3,8 +3,9 @@
  *
  * The helper numbers its cloud reads with `fetchSeq`, starting again at 1 in
  * every new helper process. Node applies a lock's snapshot only if its
- * `fetchSeq` is higher than the last one applied for that lock, so a slow
- * read that returns after a newer one is dropped.
+ * `fetchSeq` is higher than the last one applied for that lock. Reads are
+ * numbered when they start, so a slow read that returns after a newer one is
+ * dropped.
  *
  * Because the counter restarts, the last-applied values must be forgotten
  * whenever a new helper process starts. Otherwise every read from the new

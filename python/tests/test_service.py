@@ -113,9 +113,9 @@ def test_set_locked_during_slow_read_finishes_first(eligible):
     assert out.arrival("cmd") < out.arrival("read")
     assert out.arrival("cmd") - t0 < 1.0 and out.arrival("read") - t0 >= 2.0
     assert cmd["result"]["outcome"] == "accepted"
-    # The slow read returned later, so it carries the higher sequence number:
-    # Node can tell its data is newer than the command's pre-read.
-    assert read["result"]["fetchSeq"] > cmd["result"]["fetchSeq"]
+    # The slow read started first, so it carries the lower sequence number even
+    # though it returned last: Node drops it instead of the command's newer read.
+    assert read["result"]["fetchSeq"] < cmd["result"]["fetchSeq"]
     assert read["result"]["locks"][0]["lockState"] == "locked"
 
 

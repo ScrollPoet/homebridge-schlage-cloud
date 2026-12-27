@@ -10,8 +10,9 @@ Threads:
   send a worker new work before its previous response; if it does, the
   helper answers ``protocol``/``worker_busy`` instead of queueing.
 
-Every cloud read increments ``fetchSeq`` at the moment it returns. Snapshots
-carry that number so Node can drop responses that arrive out of order.
+Every cloud read takes the next ``fetchSeq`` at the moment it starts. Snapshots
+carry that number so Node can drop a read that started before the last one it
+applied, even if that read returned later (D11).
 
 No pyschlage Lock object outlives the request that fetched it. The command
 worker validates a lock on its own fresh read, writes, and discards the
@@ -226,11 +227,12 @@ class Service:
         return self._fail(req, ErrorInfo(Kind.BACKEND_UNAVAILABLE), **extra)
 
     def _fetch(self) -> tuple[list[object], int, str]:
-        locks = self._backend.fetch_locks()
+        # Numbered at the start: a slow read must not outrank one sent after it.
         with self._seq_mu:
             self._seq += 1
             seq = self._seq
-            fetched_at = iso(self._clock())
+        locks = self._backend.fetch_locks()
+        fetched_at = iso(self._clock())
         for lock in locks:
             self._redactor.add_secret(getattr(lock, "device_id", None))
         return locks, seq, fetched_at

@@ -200,7 +200,8 @@ def test_fake_set_locked_during_slow_read_finishes_first(live):
     first, second = h.read(), h.read()
     assert first["id"] == "cmd" and first["result"]["outcome"] == "accepted"
     assert second["id"] == "read" and time.monotonic() - t0 >= 1.5
-    assert second["result"]["fetchSeq"] > first["result"]["fetchSeq"]
+    # Numbered when a read starts: the slow read began first, so it is the older one.
+    assert second["result"]["fetchSeq"] < first["result"]["fetchSeq"]
 
 
 def test_fake_hanging_read_does_not_block_hello(live):

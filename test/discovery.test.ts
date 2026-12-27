@@ -116,6 +116,18 @@ describe("known locks", () => {
     expect(d.get(ID_A)?.snapshot?.lockState).toBe("unlocked");
   });
 
+  it("an older list cannot mark a lock missing or switched to HomeKit mode after newer evidence (GHSA-7gfh finding 4)", () => {
+    d.applyList(list({ deviceId: ID_A }), 1);
+    const older = d.get(ID_A)!.snapshot!.fetchSeq;
+    expect(d.applyCommandSnapshot(snap({ deviceId: ID_A, lockState: "unlocked", fetchSeq: older + 2 }), 1)).toBe(true);
+    d.applyList({ locks: [snap({ deviceId: ID_B, fetchSeq: older + 1 })], skipped: 0, fetchSeq: older + 1 }, 1);
+    expect(d.get(ID_A)?.presence).toBe("present");
+    d.applyList({ locks: [snap({ deviceId: ID_A, operatingMode: "homekit", fetchSeq: older + 1 })], skipped: 0, fetchSeq: older + 1 }, 1);
+    expect(d.get(ID_A)?.presence).toBe("present");
+    d.applyList({ locks: [snap({ deviceId: ID_B, fetchSeq: older + 3 })], skipped: 0, fetchSeq: older + 3 }, 1);
+    expect(d.get(ID_A)?.presence).toBe("missing");
+  });
+
   it("keeps the last known target through jammed and unknown", () => {
     d.applyList(list({ deviceId: ID_A, lockState: "unlocked" }), 1);
     d.applyList(list({ deviceId: ID_A, lockState: "jammed" }), 1);

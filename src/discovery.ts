@@ -174,6 +174,7 @@ export class Discovery {
       listed.add(s.deviceId);
 
       if (homeKitMode) {
+        if (!this.opts.fetchOrder().accept(generation, s.deviceId, s.fetchSeq)) continue;
         if (rec.presence !== "homekit_mode") {
           rec.presence = "homekit_mode";
           log.warn(`${id} switched to native HomeKit mode; it shows No Response here. The accessory is kept.`);
@@ -195,10 +196,8 @@ export class Discovery {
 
     for (const rec of this.records.values()) {
       if (listed.has(rec.deviceId)) continue;
-      if (rec.presence === "present") {
-        rec.presence = "missing";
-        log.warn(`${rec.logId} is missing from the Schlage cloud's lock list; it shows No Response. The accessory is kept.`);
-      }
+      if (!this.opts.fetchOrder().accept(generation, rec.deviceId, result.fetchSeq)) continue;
+      this.markMissing(rec);
     }
     this.warnLongMissing(now);
     return out;
@@ -214,6 +213,12 @@ export class Discovery {
     if (rec === undefined) return false;
     if (HOMEKIT_MODES.has(s.operatingMode) && !this.opts.includeHomeKitModeLocks) return false;
     return this.applyFresh(rec, s, generation, this.now());
+  }
+
+  private markMissing(rec: LockRecord): void {
+    if (rec.presence !== "present") return;
+    rec.presence = "missing";
+    this.opts.log.warn(`${rec.logId} is missing from the Schlage cloud's lock list; it shows No Response. The accessory is kept.`);
   }
 
   /** Say once per start, and again if the type or its policy changes, that a lock gets no commands. */
