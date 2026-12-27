@@ -8,6 +8,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 - Lock and unlock commands for Encode BE489WB locks that report the `be489wifi2` device type, based on a user report (issue #2). Read support is unchanged.
 
+### Changed
+
+- Locks whose device type is not enabled for commands: the log now names the type after each start, and again when a HomeKit request is refused. An unlock request to such a lock now gives the type as the main reason instead of only pointing to the Disable unlock setting. Which locks accept commands is unchanged.
+
 ### Fixed
 
 - Package metadata: the author now includes a URL, so the Homebridge UI shows the author line instead of a blank "@".

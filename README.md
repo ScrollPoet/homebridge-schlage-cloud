@@ -160,7 +160,7 @@ Support is listed in four separate tiers:
 | Locks in native HomeKit mode (for example Encode Plus) | skipped by default; read-only if included | refused | refused | capability-checked by operating mode |
 | Connect (Z-Wave) and Schlage Breeze locks | not shown | not shown | not shown | not part of the Schlage Home cloud |
 
-Commands are enabled only for the `be489wifi` and `be489wifi2` device types. Other types are read-only until someone tests them on a real lock. If you own another model and want to help, open an issue with the information the bug report form asks for.
+Commands are enabled only for the `be489wifi` and `be489wifi2` device types. Other types are read-only until someone tests them on a real lock. If you own another model and want to help, [open an issue](https://github.com/ScrollPoet/homebridge-schlage-cloud/issues) with the information the bug report form asks for. The evidence that helps most is the lock's model, its firmware version, the device type from the log, and whether lock and unlock work with that lock in Home Assistant or pyschlage. A report does not guarantee that the type will be enabled.
 
 ## Troubleshooting
 
@@ -196,7 +196,7 @@ Start with the Homebridge log. Lines from this plugin refer to each lock as `loc
 | --- | --- |
 | No Response | See [What HomeKit shows](#what-homekit-shows). The log line `No Response (…)` gives the reason. |
 | Unknown | The lock has not checked in with the cloud recently, or a request's outcome is not yet known. It clears on the next good read. |
-| `HomeKit lock request refused: this lock type is not enabled for commands.` | Only `be489wifi` and `be489wifi2` locks accept commands. Reads still work. |
+| `HomeKit lock request refused: device type be499wifi2 is not enabled for commands in this version. Nothing was sent.` | Your line names your own lock's type. Only `be489wifi` and `be489wifi2` locks accept commands. Reads still work. See [Supported locks](#supported-locks) for how to report the type. |
 | `…refused: the lock has not been in contact with the Schlage cloud recently.` | Wait for the lock's next check-in, or use the Schlage Home app. |
 | `HomeKit asked to unlock. Unlock is off in the plugin settings (Disable unlock); nothing was sent.` | That is the default. See [Unlock (off by default)](#unlock-off-by-default). |
 | `Helper unlock setting does not match the plugin setting; unlock is refused until the plugin restarts.` | Restart the plugin's bridge. If it happens again, it is a bug: please open an issue. |

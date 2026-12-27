@@ -63,7 +63,7 @@ body:
     id: device-type
     attributes:
       label: Lock model and device type
-      description: The device type is in the log line `Found new lock lock#… (family, device type)`.
+      description: The device type is in the log line `Found new lock lock#… (family, device type)`. For a lock that does not get commands, the log also names it after each start.
       placeholder: "Encode BE489WB, be489wifi"
   - type: textarea
     id: what-happened

@@ -292,6 +292,48 @@ describe("fast checks in onSet (§4.2)", () => {
     expect(helper.calls).toEqual([]);
   });
 
+  describe("a type that is not enabled", () => {
+    const PLUS = { deviceType: "be499wifi2", commandPolicy: "not_allowlisted" } as const;
+    const REFUSED = "refused: device type be499wifi2 is not enabled for commands in this version. Nothing was sent.";
+    const lines = () => log.at("info").filter((m) => m.includes("request refused"));
+
+    it("names the type when a lock request is refused", async () => {
+      addLock(ID, {}, PLUS);
+      await expect(ctl.handleSet(ID, "secured")).rejects.toMatchObject({ status: "not_allowed" });
+      expect(lines()).toEqual([`${logId(ID)}: HomeKit lock request ${REFUSED}`]);
+      expect(helper.calls).toEqual([]);
+    });
+
+    it("unlock off: gives the type first, then the setting, at most every 10 minutes, and sends nothing", async () => {
+      addLock(ID, { state: "locked" }, PLUS);
+      for (let i = 0; i < 3; i++) await expect(ctl.handleSet(ID, "unsecured")).rejects.toMatchObject({ status: "not_allowed" });
+      expect(lines()).toEqual([`${logId(ID)}: HomeKit unlock request ${REFUSED} Unlock is also off in the plugin settings.`]);
+      expect(log.text()).not.toContain("asked to unlock");
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      await expect(ctl.handleSet(ID, "unsecured")).rejects.toMatchObject({ status: "not_allowed" });
+      expect(lines()).toHaveLength(2);
+      expect(helper.calls).toEqual([]);
+    });
+
+    it("unlock on: gives only the type, and sends nothing", async () => {
+      makeController({ unlockEnabled: true });
+      addLock(ID, { state: "locked" }, PLUS);
+      await expect(ctl.handleSet(ID, "unsecured")).rejects.toMatchObject({ status: "not_allowed" });
+      expect(lines()).toEqual([`${logId(ID)}: HomeKit unlock request ${REFUSED}`]);
+      expect(helper.calls).toEqual([]);
+    });
+
+    it("helper unlock mismatch: gives the type first, then the mismatch, and sends nothing", async () => {
+      makeController({ unlockEnabled: true, helperUnlockAgrees: () => false });
+      addLock(ID, { state: "locked" }, PLUS);
+      await expect(ctl.handleSet(ID, "unsecured")).rejects.toMatchObject({ status: "not_allowed" });
+      expect(lines()).toEqual([
+        `${logId(ID)}: HomeKit unlock request ${REFUSED} Unlock is also refused because the Schlage helper's unlock setting did not match the plugin's.`,
+      ]);
+      expect(helper.calls).toEqual([]);
+    });
+  });
+
   it("a JAMMED or UNKNOWN current state does not block a lock request (E6)", async () => {
     addLock(ID, { state: "jammed" });
     expect(ev().current).toBe("jammed");

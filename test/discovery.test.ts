@@ -73,6 +73,37 @@ describe("new locks", () => {
   });
 });
 
+describe("locks that get no commands", () => {
+  const PLUS = { deviceId: ID_A, deviceType: "be499wifi2", family: "encode_plus", commandPolicy: "not_allowlisted" };
+  const warned = () => log.at("warn").filter((m) => m.startsWith(`${logId(ID_A)}: device type be499wifi2 is recognized, but`));
+
+  it("warns once per run for a known type that is not enabled", () => {
+    for (let i = 0; i < 3; i++) d.applyList(list(PLUS), 1);
+    expect(warned()).toHaveLength(1);
+  });
+
+  it("warns again after a restart, for a lock restored from the accessory cache", () => {
+    d.applyList(list(PLUS), 1);
+    const context = d.get(ID_A)!.context;
+    d = make();
+    expect(d.restore({ ...context })).not.toBeNull();
+    d.applyList(list(PLUS), 1);
+    d.applyList(list(PLUS), 1);
+    expect(log.at("info").filter((m) => m.startsWith("Found new lock"))).toHaveLength(1);
+    expect(warned()).toHaveLength(2);
+  });
+
+  it("says it again when the type or its policy changes, and nothing for an eligible type", () => {
+    d.applyList(list({ deviceId: ID_A }), 1);
+    expect(log.at("warn")).toEqual([]);
+    d.applyList(list(PLUS), 1);
+    d.applyList(list({ ...PLUS, deviceType: "be489ble", commandPolicy: "refused" }), 1);
+    expect(log.at("warn")).toEqual(warned());
+    expect(warned()).toHaveLength(1);
+    expect(log.at("info").filter((m) => m.includes("be489ble is a Bluetooth type"))).toHaveLength(1);
+  });
+});
+
 describe("known locks", () => {
   it("applies newer snapshots and drops older ones (FetchOrder)", () => {
     d.applyList(list({ deviceId: ID_A, lockState: "locked" }), 1);

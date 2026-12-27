@@ -25,6 +25,7 @@
  * lastSeenAt}`. The device id never reaches a log line: locks appear as
  * `lock#<id>`, and every device id is added to the Redactor as well.
  */
+import { supportNotice } from "./commandSupport.js";
 import type { FetchOrder } from "./helper/fetchOrder.js";
 import type { ActionKind, ListLocksResult, LockSnapshot } from "./helper/protocol.js";
 import { logId } from "./ids.js";
@@ -78,6 +79,8 @@ export class Discovery {
   private readonly now: () => number;
   private readonly skippedHomeKit = new Set<string>();
   private readonly skippedNotLock = new Set<string>();
+  /** Per lock, the policy and type last checked for a support notice in this run. */
+  private readonly noticed = new Map<string, string>();
   private emptyWarned = false;
   private lastSkipped = 0;
 
@@ -178,6 +181,7 @@ export class Discovery {
         continue;
       }
       if (!this.applyFresh(rec, s, generation, now)) continue;
+      this.noteSupport(rec, s);
 
       const changed = rec.context.family !== s.family || rec.context.transportClass !== s.transportClass;
       rec.context.family = s.family;
@@ -210,6 +214,15 @@ export class Discovery {
     if (rec === undefined) return false;
     if (HOMEKIT_MODES.has(s.operatingMode) && !this.opts.includeHomeKitModeLocks) return false;
     return this.applyFresh(rec, s, generation, this.now());
+  }
+
+  /** Say once per start, and again if the type or its policy changes, that a lock gets no commands. */
+  private noteSupport(rec: LockRecord, s: LockSnapshot): void {
+    const key = `${s.commandPolicy} ${s.deviceType}`;
+    if (this.noticed.get(rec.deviceId) === key) return;
+    this.noticed.set(rec.deviceId, key);
+    const notice = supportNotice(s);
+    if (notice !== null) this.opts.log[notice.level](`${rec.logId}: ${notice.text}`);
   }
 
   private applyFresh(rec: LockRecord, s: LockSnapshot, generation: number, now: number): boolean {

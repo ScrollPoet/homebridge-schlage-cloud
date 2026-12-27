@@ -70,6 +70,7 @@
  */
 import type { EventEmitter } from "node:events";
 import { describe } from "./auth.js";
+import { typeRefusal } from "./commandSupport.js";
 import { actionText, type LockRecord } from "./discovery.js";
 import type { RpcFailure, RpcResult } from "./helper/helperClient.js";
 import type { ActionKind, ListLocksResult, LockSnapshot, SetLockedResult } from "./helper/protocol.js";
@@ -277,11 +278,11 @@ export class CommandController {
 
     // 3. Advisory eligibility on the cached snapshot (the helper decides on a fresh read).
     const s = rec.snapshot as LockSnapshot; // non-null: available
-    const why = s.commandPolicy !== "eligible" ? "this lock type is not enabled for commands"
-      : !commandClockFresh(s, this.now()) ? "the lock has not been in contact with the Schlage cloud recently"
+    const why = s.commandPolicy !== "eligible" ? typeRefusal(s.deviceType)
+      : !commandClockFresh(s, this.now()) ? "the lock has not been in contact with the Schlage cloud recently."
       : null;
     if (why !== null) {
-      this.opts.log.info(`${rec.logId}: HomeKit ${verb} request refused: ${why}.`);
+      this.opts.log.info(`${rec.logId}: HomeKit ${verb} request refused: ${why}`);
       return Promise.reject(new CommandError("not_allowed"));
     }
 
@@ -795,6 +796,15 @@ export class CommandController {
     const last = this.unlockLoggedAt.get(rec.deviceId);
     if (last !== undefined && now - last < UNLOCK_REFUSED_LOG_MS) return;
     this.unlockLoggedAt.set(rec.deviceId, now);
+    // A type that gets no commands comes first: turning unlock on would not help.
+    const s = rec.snapshot;
+    if (s !== null && s.commandPolicy !== "eligible") {
+      const also = this.unlockEnabled
+        ? "Unlock is also refused because the Schlage helper's unlock setting did not match the plugin's."
+        : "Unlock is also off in the plugin settings.";
+      this.opts.log.info(`${rec.logId}: HomeKit unlock request refused: ${typeRefusal(s.deviceType)} ${also}`);
+      return;
+    }
     const why = this.unlockEnabled
       ? "Unlock is refused because the Schlage helper's unlock setting did not match the plugin's"
       : "Unlock is off in the plugin settings (Disable unlock)";
