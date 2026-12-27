@@ -1,6 +1,7 @@
 /**
- * Log wording for locks whose device type does not get lock or unlock
- * requests. Wording only: nothing here decides whether a request is sent.
+ * Log wording for locks that cannot be used fully: a device type that gets no
+ * lock or unlock requests, or an account that does not own the lock. Wording
+ * only: nothing here decides whether a request is sent.
  *
  * The device type is text from the cloud, and the log redactor does not strip
  * line breaks. So every function here is total: it never throws, and it prints
@@ -50,4 +51,14 @@ export function supportNotice(s: Pick<LockSnapshot, "deviceType" | "commandPolic
         ? { level: "info", text: `${type} is read-only in this version. No lock or unlock requests are sent to it.` }
         : { level: "info", text: `${type} is not recognized, so the lock is read-only. ${report}` };
   }
+}
+
+/**
+ * What to add to a "No Response (disconnected)" line. A lock read through a
+ * shared (guest) account has no battery level and no contact time, and never
+ * reads as connected; an owner's offline lock should still have at least one.
+ */
+export function guestHint(s: Pick<LockSnapshot, "batteryLevel" | "lastContactAt"> | null): string {
+  if (s === null || s.batteryLevel !== null || s.lastContactAt !== null) return "";
+  return " The Schlage cloud does not report this lock as connected. Shared (guest) accounts never see this; use the account that owns the lock.";
 }

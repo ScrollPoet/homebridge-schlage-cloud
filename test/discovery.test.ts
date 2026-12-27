@@ -216,6 +216,28 @@ describe("absence and the 24-hour warning", () => {
   });
 });
 
+describe("an account without a usable lock", () => {
+  const warned = () => log.at("warn").filter((m) => m.startsWith("Signed in, but this Schlage account lists no locks."));
+
+  it("warns once across many empty reads", () => {
+    for (let i = 0; i < 50; i++) d.applyList(list(), 1);
+    expect(log.at("warn")).toEqual(warned());
+    expect(warned()).toHaveLength(1);
+  });
+
+  it("warns when the account lists only an adapter", () => {
+    for (let i = 0; i < 3; i++) d.applyList(list({ deviceId: ID_A, commandPolicy: "not_a_lock", family: "adapter" }), 1);
+    expect(warned()).toHaveLength(1);
+  });
+
+  it("stays quiet when a HomeKit-mode lock was skipped with its own line", () => {
+    d.applyList(list({ deviceId: ID_A, operatingMode: "homekit" }), 1);
+    d.applyList(list(), 1);
+    expect(log.at("info").filter((m) => m.startsWith("Skipping"))).toHaveLength(1);
+    expect(log.at("warn")).toEqual([]);
+  });
+});
+
 describe("restored accessories", () => {
   it("adopts a valid cached context, which survives a restart for the 24-hour rule", () => {
     const ctx = { deviceId: ID_A, family: "encode", transportClass: "wifi", lastSeenAt: T0 - MISSING_WARN_MS };

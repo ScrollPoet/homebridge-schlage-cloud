@@ -5,6 +5,7 @@
  * |-------------------------------------------|------------------------------------------------------------|
  * | failed                                    | (not seen here) nothing changes; freshness decays          |
  * | empty, with known locks                   | one warning; nothing changes; freshness decays (C5)        |
+ * | no usable lock, and none known            | one warning per run, unless another line already says why  |
  * | new lock                                  | registered, unless in HomeKit mode and not opted in        |
  * | entry that is not a lock                  | skipped                                                    |
  * | known lock present                        | snapshot applied (through FetchOrder), lastSeenAt updated  |
@@ -82,6 +83,7 @@ export class Discovery {
   /** Per lock, the policy and type last checked for a support notice in this run. */
   private readonly noticed = new Map<string, string>();
   private emptyWarned = false;
+  private noLocksWarned = false;
   private lastSkipped = 0;
 
   constructor(private readonly opts: DiscoveryOptions) {
@@ -136,6 +138,7 @@ export class Discovery {
             "they show No Response until a read lists them again. Nothing is removed.",
         );
       }
+      this.warnNoLocks();
       return out;
     }
     if (this.emptyWarned) {
@@ -200,7 +203,18 @@ export class Discovery {
       this.markMissing(rec);
     }
     this.warnLongMissing(now);
+    this.warnNoLocks();
     return out;
+  }
+
+  /** A successful read left the plugin without any lock, and no other visible line says why. */
+  private warnNoLocks(): void {
+    if (this.noLocksWarned || this.records.size > 0 || this.skippedHomeKit.size > 0 || this.lastSkipped > 0) return;
+    this.noLocksWarned = true;
+    this.opts.log.warn(
+      "Signed in, but this Schlage account lists no locks. Check that the plugin uses the account that owns the lock. " +
+        "A lock added directly to Apple Home may not be listed by the Schlage cloud.",
+    );
   }
 
   /**

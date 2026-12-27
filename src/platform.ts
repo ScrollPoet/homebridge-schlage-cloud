@@ -21,6 +21,7 @@ import { fileURLToPath } from "node:url";
 import type { API, DynamicPlatformPlugin, Logging, PlatformAccessory, PlatformConfig } from "homebridge";
 import { AuthController, type AuthBudget, type AuthHelper } from "./auth.js";
 import { CommandController } from "./commandController.js";
+import { guestHint } from "./commandSupport.js";
 import { Discovery, homeKitName, type LockRecord } from "./discovery.js";
 import { FetchOrder } from "./helper/fetchOrder.js";
 import { HelperClient, type RpcResult, type RpcMethod } from "./helper/helperClient.js";
@@ -420,8 +421,14 @@ export class SchlagePlatform implements DynamicPlatformPlugin {
     // A command (or its unknown outcome) is logged by the command controller.
     if (this.commands?.owns(rec.deviceId) && next.unavailable === null) return;
     if (next.unavailable !== null) {
-      // The start-up state is No Response already; log only real changes.
-      if (prev.unavailable === null) this.log.info(`${rec.logId}: No Response (${next.unavailable.replace(/_/g, " ")}).`);
+      // The start-up state is No Response already, and its other reasons have
+      // log lines of their own: log only a real change, or a lock that becomes
+      // disconnected, which nothing else reports.
+      const disconnected = next.unavailable === "disconnected";
+      if (prev.unavailable === null || (disconnected && prev.unavailable !== "disconnected")) {
+        const hint = disconnected ? guestHint(rec.snapshot) : "";
+        this.log.info(`${rec.logId}: No Response (${next.unavailable.replace(/_/g, " ")}).${hint}`);
+      }
       return;
     }
     const state = (next.current ?? "unknown").toUpperCase();

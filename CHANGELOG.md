@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Fixed
+
+- The log now says when the Schlage account lists no locks, and why a lock shows No Response from the first read on. For a lock seen through a shared (guest) account, it says to use the owner's account.
+
 ## [0.1.2] - 2026-12-27
 
 ### Security

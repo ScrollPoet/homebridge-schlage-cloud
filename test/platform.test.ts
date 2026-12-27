@@ -474,6 +474,38 @@ describe("availability", () => {
   });
 });
 
+describe("a lock that is disconnected from the first read", () => {
+  const GUEST = { connected: false, batteryLevel: null, batteryLow: "unknown", lastContactAt: null, contactSource: "none", connectivityUpdatedAt: null };
+  const lines = () => log.at("info").filter((m) => m.includes("No Response"));
+
+  it("says so once across an hour of reads", async () => {
+    await startedWithOneLock({ connected: false });
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(helper.calls.filter((c) => c === "list_locks").length).toBeGreaterThan(10);
+    expect(lines()).toEqual([`${logId(ID)}: No Response (disconnected).`]);
+  });
+
+  it("adds the guest hint only when battery and contact time are both missing", async () => {
+    helper.list = () => {
+      const fetchSeq = helper.nextSeq();
+      return { locks: [snap({ ...GUEST, fetchSeq }), snap({ ...GUEST, deviceId: ID2, batteryLevel: 50, fetchSeq })], skipped: 0, fetchSeq };
+    };
+    makePlatform();
+    api.launch();
+    await settle();
+    expect(lines()).toEqual([
+      `${logId(ID)}: No Response (disconnected). The Schlage cloud does not report this lock as connected. ` +
+        "Shared (guest) accounts never see this; use the account that owns the lock.",
+      `${logId(ID2)}: No Response (disconnected).`,
+    ]);
+  });
+
+  it("an ordinary start logs no No Response line", async () => {
+    await startedWithOneLock();
+    expect(lines()).toEqual([]);
+  });
+});
+
 describe("unlock opt-in (M5b, F1/F2)", () => {
   /** A set_locked script: the helper's fresh pre-read from the current list, then accepted. */
   function acceptFromList(): () => Reply<"set_locked"> {

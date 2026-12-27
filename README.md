@@ -202,6 +202,8 @@ Start with the Homebridge log. Lines from this plugin refer to each lock as `loc
 | You see | What it means |
 | --- | --- |
 | No Response | See [What HomeKit shows](#what-homekit-shows). The log line `No Response (…)` gives the reason. |
+| `No Response (disconnected).…Shared (guest) accounts never see this; use the account that owns the lock.` | The plugin is probably signed in with a shared (guest) account, which gets no connection information. Enter the owner's account in the plugin settings. |
+| `Signed in, but this Schlage account lists no locks.` | Check in the Schlage Home app that this account owns the lock. A lock that was added directly to Apple Home may not be in the Schlage cloud at all. |
 | Unknown | The lock has not checked in with the cloud recently, or a request's outcome is not yet known. It clears on the next good read. |
 | `HomeKit lock request refused: device type be499wifi is not enabled for commands in this version. Nothing was sent.` | Your line names your own lock's type. Only `be489wifi`, `be489wifi2`, `be499wifi2`, `be889wifi` and `be459wifi` locks accept commands. Reads still work. See [Supported locks](#supported-locks) for how to report the type. |
 | `…refused: the lock has not been in contact with the Schlage cloud recently.` | Wait for the lock's next check-in, or use the Schlage Home app. |
