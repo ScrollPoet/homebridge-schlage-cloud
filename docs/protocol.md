@@ -78,7 +78,7 @@ Every request line gets exactly one response line until `shutdown`. The `shutdow
 
 **One request per worker.** Node must not send a worker new work until that worker's previous response has arrived. If it does, the helper answers at once with `protocol`/`worker_busy` and does not queue the request. A worker is free again before its response line is written.
 
-**`fetchSeq`.** One counter shared by both workers. It increases by one each time a cloud read starts, so every read gets a distinct number, in the order the reads were sent; a slow read cannot outrank one that was sent after it. All snapshots from one read carry the same `fetchSeq` and `fetchedAt`. Node applies a snapshot only if its `fetchSeq` is higher than the last one it applied for that lock. The same rule covers a list that no longer contains the lock.
+**`fetchSeq`.** One counter shared by both workers. It increases by one each time a cloud read starts, so every read gets a distinct number, in the order the reads were sent; a slow read cannot outrank one that was sent after it. All snapshots from one read carry the same `fetchSeq` and `fetchedAt`. Node applies a snapshot only if its `fetchSeq` is higher than the last one it applied for that lock. The same rule covers a list that no longer contains the lock, and a refusal that found it missing or disconnected.
 
 **No lock state between requests.** Lock objects from a read are turned into snapshots and dropped. The command worker writes through the object from its own fresh read, then drops it, along with anything the write reported back.
 

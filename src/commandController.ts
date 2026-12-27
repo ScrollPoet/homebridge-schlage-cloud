@@ -73,7 +73,7 @@ import { describe } from "./auth.js";
 import { typeRefusal } from "./commandSupport.js";
 import { actionText, type LockRecord } from "./discovery.js";
 import type { RpcFailure, RpcResult } from "./helper/helperClient.js";
-import type { ActionKind, ListLocksResult, LockSnapshot, SetLockedResult } from "./helper/protocol.js";
+import type { ActionKind, ListLocksResult, LockSnapshot, RefusalReason, SetLockedResult } from "./helper/protocol.js";
 import type { Logger } from "./logger.js";
 import { commandClockAt, commandClockFresh, type Evaluation, type TargetState } from "./stateMapping.js";
 
@@ -128,6 +128,8 @@ export interface CommandControllerOptions {
   evaluate: (rec: LockRecord) => Evaluation;
   /** Apply a `set_locked` snapshot (already / pre-write) through FetchOrder. */
   applySnapshot: (s: LockSnapshot, generation: number) => void;
+  /** A `set_locked` refusal: its fresh read may have found the lock missing or disconnected. */
+  applyRefusal: (deviceId: string, reason: RefusalReason, generation: number, fetchSeq: number) => void;
   /** Apply a confirmation read like a poll result (registry, accessories). */
   applyList: (result: ListLocksResult, generation: number) => void;
   /** A failed confirmation read: auth decides whether it is its business. */
@@ -421,6 +423,7 @@ export class CommandController {
     const verb = verbOf(cmd);
     switch (result.outcome) {
       case "refused":
+        this.opts.applyRefusal(cmd.deviceId, result.reason, generation, result.fetchSeq);
         this.opts.log.warn(`${cmd.logId}: ${verb} request refused by the fresh check (${result.reason.replace(/_/g, " ")}); ${secs} s. Nothing was sent.`);
         this.finish(cmd, "not_allowed");
         return;

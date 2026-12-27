@@ -411,6 +411,19 @@ describe("availability", () => {
     expect(sent).toHaveLength(2); // unchanged reads send nothing
   });
 
+  it.each(["disconnected", "missing_from_list"] as const)("a request refused as %s shows No Response at once, before the next poll (GHSA-7gfh finding 5)", async (reason) => {
+    const acc = await startedWithOneLock({ lockState: "unlocked" });
+    const current = lockService(acc).getCharacteristic(C.LockCurrentState);
+    const sent = events(current);
+    helper.setLocked = () => ({ outcome: "refused", reason, fetchSeq: helper.nextSeq() });
+    const reads = helper.calls.filter((m) => m === "list_locks").length;
+    expect(await write(lockService(acc).getCharacteristic(C.LockTargetState), C.LockTargetState.SECURED)).toEqual({ status: hap.HAPStatus.NOT_ALLOWED_IN_CURRENT_STATE });
+    await settle();
+    expect(helper.calls.filter((m) => m === "list_locks")).toHaveLength(reads);
+    expect(await read(current)).toEqual(NO_RESPONSE);
+    expect(sent).toEqual([C.LockCurrentState.UNKNOWN]);
+  });
+
   it("goes No Response when reads fail for longer than the fetch-stale window", async () => {
     const acc = await startedWithOneLock();
     const current = lockService(acc).getCharacteristic(C.LockCurrentState);

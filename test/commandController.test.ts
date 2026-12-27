@@ -210,6 +210,7 @@ function makeController(extra: Partial<CommandControllerOptions> = {}): void {
     record: (id) => discovery.get(id),
     evaluate: (r) => evaluate(r, { ...G, helperReady: helperPresent, signedIn: canCommand }, Date.now()),
     applySnapshot: (s, g) => void discovery.applyCommandSnapshot(s, g),
+    applyRefusal: (id, reason, g, seq) => discovery.applyCommandRefusal(id, reason, g, seq),
     applyList: (r, g) => void discovery.applyList(r, g),
     onReadFailure: (e) => void readFailures.push(e),
     changed: () => undefined,
@@ -535,7 +536,8 @@ describe("outcomes without confirmation (§8)", () => {
     helper.answer("set_locked", { ok: true, result: { outcome: "refused", reason: "disconnected", fetchSeq: ++helper.seq }, generation: 1 });
     await settle();
     expect(t.state()).toBe("ok");
-    expect(ev().target).toBe("unsecured");
+    expect(rec().command).toBeNull();
+    expect(ev().unavailable).toBe("disconnected"); // what the fresh check found
     expect(log.at("warn").some((m) => m.includes("refused by the fresh check (disconnected)"))).toBe(true);
   });
 
@@ -1273,5 +1275,18 @@ describe("M5b: the late-change watch (F9)", () => {
     poll();
     expect(log.text()).not.toContain("arriving late");
     expect(writes()).toEqual([false, false]);
+  });
+});
+
+// ==================================================== GHSA-7gfh-3rwf-7hff
+
+describe("finding 5: a refusal by the fresh check is availability evidence", () => {
+  it.each([["disconnected", "disconnected"], ["missing_from_list", "missing"]] as const)("%s: No Response at once", async (reason, shown) => {
+    helper.setLocked = () => ({ ok: true, result: { outcome: "refused", reason, fetchSeq: ++helper.seq }, generation: 1 });
+    expect(ev().current).toBe("unsecured");
+    await expect(ctl.handleSet(ID, "secured")).rejects.toMatchObject({ status: "not_allowed" });
+    expect(ev()).toMatchObject({ unavailable: shown, current: null });
+    poll();
+    expect(ev().current).toBe("unsecured"); // the next read decides again
   });
 });

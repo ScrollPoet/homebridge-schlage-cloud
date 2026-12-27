@@ -27,7 +27,7 @@
  */
 import { supportNotice } from "./commandSupport.js";
 import type { FetchOrder } from "./helper/fetchOrder.js";
-import type { ActionKind, ListLocksResult, LockSnapshot } from "./helper/protocol.js";
+import type { ActionKind, ListLocksResult, LockSnapshot, RefusalReason } from "./helper/protocol.js";
 import { logId } from "./ids.js";
 import type { Logger } from "./logger.js";
 import type { Redactor } from "./redact.js";
@@ -213,6 +213,18 @@ export class Discovery {
     if (rec === undefined) return false;
     if (HOMEKIT_MODES.has(s.operatingMode) && !this.opts.includeHomeKitModeLocks) return false;
     return this.applyFresh(rec, s, generation, this.now());
+  }
+
+  /**
+   * A `set_locked` refusal is a fresh read too. If it found the lock missing
+   * or disconnected, stop showing the older state at once (No Response).
+   */
+  applyCommandRefusal(deviceId: string, reason: RefusalReason, generation: number, fetchSeq: number): void {
+    const rec = this.records.get(deviceId);
+    if (rec === undefined || (reason !== "missing_from_list" && reason !== "disconnected")) return;
+    if (!this.opts.fetchOrder().accept(generation, deviceId, fetchSeq)) return;
+    if (reason === "missing_from_list") this.markMissing(rec);
+    else if (rec.snapshot !== null) rec.snapshot = { ...rec.snapshot, connected: false };
   }
 
   private markMissing(rec: LockRecord): void {
