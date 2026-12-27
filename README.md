@@ -61,7 +61,9 @@ What CI checks, on every relevant change:
 - The helper's unit tests on Linux x86_64 with Python 3.11 through 3.15.
 - A binary-only, hash-checked install of the runtime dependencies, the helper's `hello` check, and the real-library tests:
   - on Linux x86_64 with 3.11, 3.14 and 3.15;
+  - on Linux ARM64 with 3.13, the version on a Raspberry Pi with Debian 13;
   - on macOS Apple silicon with 3.14 and 3.15.
+- The plugin's own first start, which builds that Python environment, on Linux x86_64, Linux ARM64 and macOS Apple silicon.
 - The plugin's tests on Node.js 22, 24 and 26.
 
 These checks use no Schlage account and no lock. They show that the helper installs and starts on these versions, not that any lock works with them.

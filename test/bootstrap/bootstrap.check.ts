@@ -1,5 +1,6 @@
 /**
- * OPT-IN real bootstrap checks (B12): `npm run test:bootstrap`.
+ * Real bootstrap checks (B12): `npm run test:bootstrap`. Opt-in locally; CI
+ * runs them on Linux x86_64, Linux arm64 and macOS arm64.
  *
  * Downloads the hash-pinned runtime lock from PyPI TWICE into the gitignored
  * .scratch-storage/ (never ~/.homebridge), using the production pip command
@@ -11,7 +12,7 @@
  *      keeps the previous one; both pass `hello`.            (download 2)
  * Never logs in and never contacts the Schlage cloud.
  */
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -23,6 +24,8 @@ import { silentLogger } from "../../src/logger.js";
 import { assertInsideScratch, REPO_ROOT, SCRATCH_ROOT } from "../support/scratch.js";
 
 const PYTHON = process.env.SCHLAGE_BOOTSTRAP_PYTHON ?? "/opt/homebrew/bin/python3.14";
+/** The chosen interpreter's own "3.x", so the check works with any supported version. */
+const MAJOR_MINOR = execFileSync(PYTHON, ["-I", "-c", "import sys; print('%d.%d' % sys.version_info[:2])"], { encoding: "utf8" }).trim();
 const RUN = join(SCRATCH_ROOT, `bootstrap-${new Date().toISOString().replace(/[:.]/g, "-")}`);
 const PIP_CACHE = join(homedir(), "Library", "Caches", "pip");
 
@@ -95,7 +98,7 @@ describe("real bootstrap into .scratch-storage/", () => {
     expect(waits).toHaveLength(1);
     const lock = await readFile(join(REPO_ROOT, "python", "requirements.lock"), "utf8");
     expect(ra.hello.pyschlage).toBe(pinnedPyschlage(lock));
-    expect(ra.hello.python.startsWith("3.14.")).toBe(true);
+    expect(ra.hello.python.startsWith(`${MAJOR_MINOR}.`)).toBe(true);
     first = ra.built ? ra : rb;
     const paths = storagePaths(storage);
     expect(await readPointer(paths)).toMatchObject({ identity: ra.identity, venvPath: ra.venvDir });
@@ -120,7 +123,7 @@ describe("real bootstrap into .scratch-storage/", () => {
     expect((await readPointer(paths))?.identity).toBe(second.identity);
     expect((await readdir(paths.venvs)).sort()).toEqual([first!.identity, second.identity].sort());
     const lock = await readFile(join(REPO_ROOT, "python", "requirements.lock"), "utf8");
-    const expected = { pyschlage: pinnedPyschlage(lock)!, majorMinor: "3.14" };
+    const expected = { pyschlage: pinnedPyschlage(lock)!, majorMinor: MAJOR_MINOR };
     for (const dir of [first!.venvDir, second.venvDir]) {
       const hello = await helloCheck(helperLaunch(dir, REPO_ROOT, paths), (await import("../../src/helper/pythonEnv.js")).defaultRunner, expected, silentLogger, new Redactor());
       expect(hello.backend).toBe("available");

@@ -83,13 +83,17 @@ jobs:
         run: git diff --exit-code -- python/requirements.lock python/requirements-dev.txt
 
   runtime-install:
-    name: Runtime install + hello (ubuntu, Python ${{ matrix.python-version }})
-    runs-on: ubuntu-latest
+    name: Runtime install + hello (${{ matrix.runner }}, Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
+        runner: [ubuntu-latest]
         python-version: ["3.11", "3.14", "3.15"]
+        include:
+          - runner: ubuntu-24.04-arm
+            python-version: "3.13"
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -149,6 +153,49 @@ jobs:
         env:
           SCHLAGE_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
         run: npm test
+
+  # The plugin's own bootstrap code (src/helper/pythonEnv.ts), as users run it.
+  # It downloads the runtime packages from PyPI twice, so a PyPI outage fails
+  # this job: re-run it then. 3.13 on ARM is what a Debian 13 Raspberry Pi has.
+  bootstrap:
+    name: Real bootstrap (${{ matrix.runner }}, Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            python-version: "3.14"
+          - runner: ubuntu-24.04-arm
+            python-version: "3.13"
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Set up Python
+        id: python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install dev dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Build
+        run: npm run build
+
+      - name: Bootstrap twice, reuse, and hello
+        env:
+          SCHLAGE_BOOTSTRAP_PYTHON: ${{ steps.python.outputs.python-path }}
+        run: npm run test:bootstrap
 
   # Live check, not a test: is GitHub's private vulnerability reporting on?
   # One unauthenticated request to api.github.com. Fails only if it is off.

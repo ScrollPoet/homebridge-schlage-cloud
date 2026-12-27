@@ -1,6 +1,7 @@
-# Test-only CI. Binary-only runtime install and hello on macOS arm64.
+# Test-only CI. Binary-only runtime install and hello, and the plugin's own
+# bootstrap, on macOS arm64.
 # macOS minutes are expensive on private repositories, so this runs only when
-# the runtime dependencies or this check change, or when started by hand.
+# the runtime dependencies, the bootstrap code or this check change, or when started by hand.
 name: runtime-macos
 
 on:
@@ -9,12 +10,14 @@ on:
     paths:
       - python/requirements.in
       - python/requirements.lock
+      - src/helper/pythonEnv.ts
       - scripts/check-runtime-install.sh
       - .github/workflows/runtime-macos.yml
   pull_request:
     paths:
       - python/requirements.in
       - python/requirements.lock
+      - src/helper/pythonEnv.ts
       - scripts/check-runtime-install.sh
       - .github/workflows/runtime-macos.yml
   workflow_dispatch:
@@ -54,3 +57,35 @@ jobs:
         run: >-
           scripts/check-runtime-install.sh "${{ steps.python.outputs.python-path }}"
           "$RUNNER_TEMP/runtime-check" --real-tests
+
+  bootstrap-macos:
+    name: Real bootstrap (macOS arm64, Python 3.14)
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Set up Python
+        id: python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Install dev dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Build
+        run: npm run build
+
+      - name: Bootstrap twice, reuse, and hello
+        env:
+          SCHLAGE_BOOTSTRAP_PYTHON: ${{ steps.python.outputs.python-path }}
+        run: npm run test:bootstrap

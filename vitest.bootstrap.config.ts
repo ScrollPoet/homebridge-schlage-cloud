@@ -1,6 +1,7 @@
 import { defineConfig } from "vitest/config";
 
-// OPT-IN: downloads from PyPI into .scratch-storage/. Not part of `npm test` or CI.
+// Downloads from PyPI into .scratch-storage/. Not part of `npm test`; CI runs it
+// in its own jobs (ci.yml, runtime-macos.yml).
 export default defineConfig({
   test: {
     include: ["test/bootstrap/**/*.check.ts"],
