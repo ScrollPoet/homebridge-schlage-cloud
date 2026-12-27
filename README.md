@@ -189,11 +189,11 @@ Start with the Homebridge log. Lines from this plugin refer to each lock as `loc
 | The log says | What to do |
 | --- | --- |
 | `Schlage username or password is not set.` | Enter both in the plugin settings. |
-| `The Schlage account rejected the sign-in. Check the username and password in the Homebridge UI.` | Fix them, then **restart**: after a rejected password the plugin does not try again until it restarts. |
+| `Schlage rejected the sign-in: wrong email or password, or the account is temporarily locked…` | Fix them, then **restart**: after a rejected password the plugin does not try again until it restarts. |
 | `Sign-in limit reached (3 per hour)` | Wait. The plugin never signs in more than 3 times an hour, including across restarts. |
-| `The Schlage account needs attention in the Schlage Home app…` | Open the Schlage Home app and finish what it asks (for example a password reset). |
-| `…a sign-in step this plugin does not support, such as multi-factor authentication.` | Not supported. |
-| `The Schlage cloud refused the request. A plugin update may be needed.` | Schlage may have changed its cloud. Check for a plugin update. The plugin waits 30 minutes between attempts. |
+| `Schlage refused the sign-in until the account is fixed in the Schlage Home app…` | Open the Schlage Home app and finish what it asks (for example a password reset). |
+| `…a sign-in step this plugin does not support (such as multi-factor authentication).` | Not supported. |
+| `The Schlage cloud refused this client; a plugin update may be needed.` | Schlage may have changed its cloud. Check for a plugin update. The plugin waits 30 minutes between attempts. |
 
 ### Locks and requests
 
