@@ -135,8 +135,8 @@ SCENARIOS = [
      Kind.CLOUD, "auth_service", None, "botocore.exceptions.ClientError"),
     # HTTP errors through pyschlage's real _translate_http_errors.
     ("http-400", lambda: via_pyschlage_http(400), R, Kind.CLOUD_CLIENT, None, 400, "pyschlage.exceptions.UnknownError"),
-    ("http-401", lambda: via_pyschlage_http(401), R, Kind.SESSION_EXPIRED, None, 401, "pyschlage.exceptions.UnknownError"),
-    ("http-403", lambda: via_pyschlage_http(403), R, Kind.FORBIDDEN, None, 403, "pyschlage.exceptions.UnknownError"),
+    ("http-401", lambda: via_pyschlage_http(401), R, Kind.SESSION_EXPIRED, None, 401, "pyschlage.exceptions.NotAuthorizedError"),
+    ("http-403", lambda: via_pyschlage_http(403), R, Kind.FORBIDDEN, None, 403, "pyschlage.exceptions.NotAuthorizedError"),
     ("http-404", lambda: via_pyschlage_http(404), C, Kind.NOT_FOUND, None, 404, "pyschlage.exceptions.UnknownError"),
     ("http-409", lambda: via_pyschlage_http(409), C, Kind.CONFLICT, None, 409, "pyschlage.exceptions.UnknownError"),
     ("http-418", lambda: via_pyschlage_http(418), R, Kind.CLOUD_CLIENT, None, 418, "pyschlage.exceptions.UnknownError"),
