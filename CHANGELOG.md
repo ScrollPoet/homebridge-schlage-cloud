@@ -4,6 +4,16 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-29
+
+### Changed
+
+- The plugin now uses pyschlage 2026.12.1 instead of 2026.11.2. It does not expose any of the library's new features in this release, and the supported-lock list does not change.
+
+### Fixed
+
+- With pyschlage 2026.12.1, an expired session or a refused request (HTTP 401 or 403 from the Schlage cloud) would have been read as a rejected sign-in. The plugin would then have signed in again at once, which could use up the hourly sign-in limit and leave locks showing No Response. It now goes by the HTTP status, as before. Versions 0.1.0 to 0.1.3 do not have this problem, because they use pyschlage 2026.11.2.
+
 ## [0.1.3] - 2026-12-27
 
 ### Added
