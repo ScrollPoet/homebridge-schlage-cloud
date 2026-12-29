@@ -84,8 +84,9 @@ def via_pyschlage_http(status: int) -> BaseException:
 
 
 def rejected_with_status(status: int) -> BaseException:
-    """What pyschlage 2026.12.1 raises for HTTP 401/403. The attributes are set
-    by hand because 2026.11.2's NotAuthorizedError does not accept them."""
+    """What pyschlage 2026.12.1 raises for HTTP 401/403. Its constructor accepts
+    both attributes; they are set by hand so that this case does not depend on
+    the constructor's signature."""
     exc = raise_from(NotAuthorizedError(PLANTED_SECRET), requests.HTTPError(PLANTED_SECRET))
     exc.status_code = status
     exc.error_code = PLANTED_SECRET
