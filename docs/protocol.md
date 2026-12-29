@@ -112,11 +112,11 @@ Every request line gets exactly one response line until `shutdown`. The `shutdow
 | `excType` | Qualified class name of the exception, e.g. `pyschlage.exceptions.UnknownError`, or `null` |
 | `message` | **Fixed text chosen by `kind`.** It never contains exception text, server text, URLs or input |
 
-Classification reads only class names (including base classes, matched by `module.qualname` without importing the libraries) and two structured fields: `UnknownError.status_code` and `ClientError.response["Error"]["Code"]`. It follows `__cause__`, `__context__`, `.reason` and exception-valued `args`, with a bound of 16 links and protection against cycles. If classification itself fails, the result is `internal`/`classifier_failure`.
+Classification reads only class names (including base classes, matched by `module.qualname` without importing the libraries) and two structured fields: `status_code` on pyschlage's `UnknownError` and `NotAuthorizedError`, and `ClientError.response["Error"]["Code"]`. A `NotAuthorizedError` can carry the HTTP status of a cloud request (pyschlage 2026.12.1 raises it for 401 and 403, where 2026.11.2 raises `UnknownError`). It is then classified by that status, like an `UnknownError`. Without a valid status it is a sign-in failure and is classified by its Cognito code. Classification follows `__cause__`, `__context__`, `.reason` and exception-valued `args`, with a bound of 16 links and protection against cycles. If classification itself fails, the result is `internal`/`classifier_failure`.
 
 | Kind | Subkinds | Source |
 | --- | --- | --- |
-| `auth_rejected` | `not_authorized`, `user_not_found`, `invalid_password`, `unclassified`, `warrant` | pyschlage `NotAuthorizedError` + Cognito code; pycognito `WarrantException` |
+| `auth_rejected` | `not_authorized`, `user_not_found`, `invalid_password`, `unclassified`, `warrant` | pyschlage `NotAuthorizedError` with no HTTP status, by Cognito code; pycognito `WarrantException` |
 | `auth_action_required` | `password_reset_required`, `user_not_confirmed`, `new_password_required` | Cognito code; pycognito `ForceChangePasswordException` |
 | `auth_unsupported` | `mfa_sms`, `mfa_software_token`, `mfa`, `challenge_unsupported` | pycognito MFA exceptions; `NotImplementedError` during `login` only |
 | `session_expired` | — | HTTP 401 |

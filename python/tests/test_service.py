@@ -13,7 +13,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from fakes import (
-    PLANTED, PLANTED_EMAIL, PLANTED_PASSWORD, PLANTED_SECRET, SYNTHETIC_DEVICE_ID, FakeBackend, UnknownError, make_lock,
+    PLANTED, PLANTED_EMAIL, PLANTED_PASSWORD, PLANTED_SECRET, SYNTHETIC_DEVICE_ID, FakeBackend, NotAuthorizedError, UnknownError,
+    make_lock,
 )
 
 from schlage_helper import policy
@@ -443,6 +444,20 @@ def test_fetch_error_says_no_write_attempted(eligible):
     resp = outcome(service, out, SET_LOCK)
     assert resp["ok"] is False and resp["writeAttempted"] is False
     assert resp["error"]["kind"] == "session_expired"
+
+
+@pytest.mark.parametrize(("status", "kind"), [(401, "session_expired"), (403, "forbidden")])
+def test_repeated_http_rejections_never_look_like_a_rejected_sign_in(status, kind):
+    # Node signs in again at once on auth_rejected; these must back off instead.
+    error = NotAuthorizedError(PLANTED_SECRET)
+    error.status_code, error.error_code = status, PLANTED_SECRET
+    service, out, log = make_service(FakeBackend(fetch_error=error))
+    for i in (1, 2, 3):
+        send(service, {"id": i, "method": "list_locks"})
+        out.wait(i)
+        got = out.by_id(i)["error"]
+        assert (got["kind"], got["subkind"], got["httpStatus"]) == (kind, None, status)
+    assert PLANTED_SECRET not in out.text() + log.text()
 
 
 def test_backend_unavailable_everywhere():

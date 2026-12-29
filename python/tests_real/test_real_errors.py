@@ -83,6 +83,15 @@ def via_pyschlage_http(status: int) -> BaseException:
     raise AssertionError(f"no exception for HTTP {status}")
 
 
+def rejected_with_status(status: int) -> BaseException:
+    """What pyschlage 2026.12.1 raises for HTTP 401/403. The attributes are set
+    by hand because 2026.11.2's NotAuthorizedError does not accept them."""
+    exc = raise_from(NotAuthorizedError(PLANTED_SECRET), requests.HTTPError(PLANTED_SECRET))
+    exc.status_code = status
+    exc.error_code = PLANTED_SECRET
+    return exc
+
+
 def requests_dns_failure() -> BaseException:
     gai = socket.gaierror(socket.EAI_NONAME, f"nodename nor servname provided {PLANTED_SECRET}")
     reason = NameResolutionError("api.allegion.yonomi.cloud", None, gai)
@@ -134,6 +143,12 @@ SCENARIOS = [
     ("http-429", lambda: via_pyschlage_http(429), R, Kind.RATE_LIMITED, "cloud", 429, "pyschlage.exceptions.UnknownError"),
     ("http-500", lambda: via_pyschlage_http(500), R, Kind.CLOUD, "http_5xx", 500, "pyschlage.exceptions.UnknownError"),
     ("http-503", lambda: via_pyschlage_http(503), C, Kind.CLOUD, "http_5xx", 503, "pyschlage.exceptions.UnknownError"),
+    ("not-authorized-http-401", lambda: rejected_with_status(401), R,
+     Kind.SESSION_EXPIRED, None, 401, "pyschlage.exceptions.NotAuthorizedError"),
+    ("not-authorized-http-403", lambda: rejected_with_status(403), R,
+     Kind.FORBIDDEN, None, 403, "pyschlage.exceptions.NotAuthorizedError"),
+    ("not-authorized-no-status", lambda: NotAuthorizedError(PLANTED_SECRET), R,
+     Kind.AUTH_REJECTED, "unclassified", None, "pyschlage.exceptions.NotAuthorizedError"),
     ("unknown-no-status", lambda: UnknownError(PLANTED_SECRET), C,
      Kind.CLOUD, "unspecified", None, "pyschlage.exceptions.UnknownError"),
     # pycognito exceptions arrive unwrapped (pyschlage only translates ClientError).

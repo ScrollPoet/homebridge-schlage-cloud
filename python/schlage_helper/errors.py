@@ -6,7 +6,8 @@ helper boundary. Classification uses only:
 - the qualified names of exception classes (including base classes), so this
   module never imports pyschlage, pycognito, botocore, requests or urllib3;
 - structured fields: ``status_code`` on pyschlage's ``UnknownError`` and
-  ``response["Error"]["Code"]`` on botocore's ``ClientError``.
+  ``NotAuthorizedError``, and ``response["Error"]["Code"]`` on botocore's
+  ``ClientError``.
 
 The output ``message`` is a fixed text chosen by ``kind``.
 """
@@ -259,6 +260,11 @@ def _classify(exc: BaseException, phase: Phase) -> ErrorInfo:
         return ErrorInfo(Kind.AUTH_UNSUPPORTED, "challenge_unsupported", None, exc_type)
 
     if is_a(exc, PYSCHLAGE_NOT_AUTHORIZED):
+        # pyschlage 2026.12.1 raises this for HTTP 401/403 too (2026.11.2 raises
+        # UnknownError). A status means a cloud request failed, not a sign-in.
+        status = _http_status(exc)
+        if status is not None:
+            return _from_http_status(status, exc_type)
         code = _client_error_code(exc)
         if code in COGNITO_AUTH_SUBKINDS:
             kind, sub = COGNITO_AUTH_SUBKINDS[code]

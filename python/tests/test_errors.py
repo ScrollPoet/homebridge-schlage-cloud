@@ -56,6 +56,14 @@ def http(status):
     return raise_from(UnknownError(S, status_code=status), RuntimeError(S))
 
 
+def rejected(status, exc=None):
+    """A NotAuthorizedError with the two attributes pyschlage 2026.12.1 adds."""
+    exc = exc or raise_from(NotAuthorizedError(S), RuntimeError(S))
+    exc.status_code = status
+    exc.error_code = S  # never read, so it must never appear in the output
+    return exc
+
+
 def dns_via_requests():
     reason = NameResolutionError(f"Failed to resolve host for {SECRET_URL}")
     max_retry = MaxRetryError(object(), SECRET_URL, reason=reason)
@@ -100,6 +108,17 @@ SCENARIOS = [
      Kind.AUTH_ACTION_REQUIRED, "user_not_confirmed", None, "pyschlage.exceptions.NotAuthorizedError"),
     ("not-authorized-no-cause", lambda: NotAuthorizedError(S), L,
      Kind.AUTH_REJECTED, "unclassified", None, "pyschlage.exceptions.NotAuthorizedError"),
+    ("not-authorized-http-401", lambda: rejected(401), R, Kind.SESSION_EXPIRED, None, 401, "pyschlage.exceptions.NotAuthorizedError"),
+    ("not-authorized-http-403", lambda: rejected(403), R, Kind.FORBIDDEN, None, 403, "pyschlage.exceptions.NotAuthorizedError"),
+    ("not-authorized-http-429", lambda: rejected(429), R, Kind.RATE_LIMITED, "cloud", 429, "pyschlage.exceptions.NotAuthorizedError"),
+    ("not-authorized-status-none", lambda: rejected(None), R,
+     Kind.AUTH_REJECTED, "unclassified", None, "pyschlage.exceptions.NotAuthorizedError"),
+    ("not-authorized-status-is-text", lambda: rejected("401"), R,
+     Kind.AUTH_REJECTED, "unclassified", None, "pyschlage.exceptions.NotAuthorizedError"),
+    ("not-authorized-status-out-of-range", lambda: rejected(999), R,
+     Kind.AUTH_REJECTED, "unclassified", None, "pyschlage.exceptions.NotAuthorizedError"),
+    ("cognito-code-with-status-none", lambda: rejected(None, not_authorized("UserNotFoundException")), L,
+     Kind.AUTH_REJECTED, "user_not_found", None, "pyschlage.exceptions.NotAuthorizedError"),
     ("force-change-password", lambda: ForceChangePasswordException(S), L,
      Kind.AUTH_ACTION_REQUIRED, "new_password_required", None, "pycognito.exceptions.ForceChangePasswordException"),
     ("mfa-sms", lambda: SMSMFAChallengeException(S), L,
