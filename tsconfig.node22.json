@@ -1,0 +1,10 @@
+{
+  // Typechecks against the Node types for the oldest supported Node (the floor
+  // in package.json "engines"), so an API that Node lacks is an error here.
+  // "@types-22/node" is an npm alias for that version of @types/node. Setting
+  // typeRoots makes every reference to the "node" types resolve to it.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "typeRoots": ["./node_modules/@types-22"]
+  }
+}

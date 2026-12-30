@@ -35,7 +35,7 @@ Install from a lock only with hashes required: `pip --isolated install --no-cach
 Node plugin (run from the repository root; Node 22.12+, 24 or 26):
 
 - **Install dev dependencies** exactly as locked, with no install scripts: `npm ci --ignore-scripts`. The package has no runtime dependencies.
-- **Typecheck** source and tests: `npm run typecheck`
+- **Typecheck** source and tests: `npm run typecheck`. It runs twice: against the current `@types/node`, then against the types for the oldest supported Node (`tsconfig.node22.json`), so an API that Node lacks fails the check. When the `engines` floor changes, update the `@types-22/node` alias to match.
 - **Build** `src/` into `dist/`: `npm run build`
 - **Unit and contract tests** (vitest): `npm test`. The contract test runs the real helper with its synthetic backend (`python/tests/run_fake_helper.py`), so it needs a Python 3.11+ interpreter: set `SCHLAGE_TEST_PYTHON`, or create the cloud-free `.venv` described above. It needs no packages beyond the standard library.
 - **Real bootstrap checks (opt-in locally, downloads from PyPI):** `npm run test:bootstrap`. They build the helper's runtime environment twice with the production pip command, into `.scratch-storage/` only. Set `SCHLAGE_BOOTSTRAP_PYTHON` to choose the interpreter. They are not part of `npm test`; CI runs them in their own jobs on Linux x86_64, Linux ARM64 and macOS Apple silicon.
