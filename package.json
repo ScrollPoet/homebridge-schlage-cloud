@@ -46,12 +46,14 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck": "tsc -p tsconfig.json --noEmit && npm run typecheck:node22",
+    "typecheck:node22": "tsc -p tsconfig.node22.json --noEmit",
     "test": "vitest run",
     "check": "npm run typecheck && npm test",
     "test:bootstrap": "npm run build && vitest run --config vitest.bootstrap.config.ts"
   },
   "devDependencies": {
+    "@types-22/node": "npm:@types/node@22.12.0",
     "@types/node": "26.6.12",
     "homebridge": "2.6.0",
     "typescript": "7.1.2",
