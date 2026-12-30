@@ -9,7 +9,7 @@
  */
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FetchOrder } from "../src/helper/fetchOrder.js";
 import { defaultSpawner, HelperClient, type ChildLike } from "../src/helper/helperClient.js";
 import { HELPER_FLAGS, sandboxEnv, storagePaths, type LaunchSpec } from "../src/helper/pythonEnv.js";
@@ -251,7 +251,8 @@ describe("contract with the real helper (synthetic backend)", () => {
     const r = await c.request("list_locks", {});
     expect(r.ok).toBe(true);
     // The backend's print() and fd-1 write went to stderr, not the protocol.
-    expect(log.at("debug").join("\n")).toContain("helper stderr (unstructured): BACKEND-PRINT-MARKER");
+    // stderr is a separate pipe, so the line can arrive after the response.
+    await vi.waitFor(() => expect(log.at("debug").join("\n")).toContain("helper stderr (unstructured): BACKEND-PRINT-MARKER"), { timeout: 3_000, interval: 20 });
     expect(c.state).toBe("ready");
   });
 });
